@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.datastore
 
+import androidx.datastore.preferences.core.mutablePreferencesOf
 import kotlinx.serialization.json.Json
 import me.rerere.ai.provider.RetryPolicy
 import me.rerere.rikkahub.data.ai.AUTO_RETRY_MAX_ATTEMPTS
@@ -21,6 +22,7 @@ class AutoRetrySettingsTest {
         val settings = json.decodeFromString<Settings>("{}")
 
         assertEquals(true, settings.autoRetryEnabled)
+        assertEquals(false, settings.autoRetryResumeEnabled)
         assertEquals(Settings.DEFAULT_AUTO_RETRY_INTERVAL_SECONDS, settings.autoRetryIntervalSeconds)
         assertEquals(
             Settings.DEFAULT_AUTO_RETRY_MAX_DURATION_MINUTES,
@@ -38,6 +40,7 @@ class AutoRetrySettingsTest {
     fun `auto retry fields survive a serialization round trip`() {
         val settings = Settings(
             autoRetryEnabled = false,
+            autoRetryResumeEnabled = true,
             autoRetryIntervalSeconds = 12,
             autoRetryMaxDurationMinutes = 7,
             autoRetryMaxAttempts = 15,
@@ -46,9 +49,19 @@ class AutoRetrySettingsTest {
         val restored = json.decodeFromString<Settings>(json.encodeToString(settings))
 
         assertEquals(false, restored.autoRetryEnabled)
+        assertEquals(true, restored.autoRetryResumeEnabled)
         assertEquals(12, restored.autoRetryIntervalSeconds)
         assertEquals(7, restored.autoRetryMaxDurationMinutes)
         assertEquals(15, restored.autoRetryMaxAttempts)
+    }
+
+    @Test
+    fun `resume preference is saved when enabled and when disabled`() {
+        val preferences = mutablePreferencesOf()
+        preferences.writeSettings(Settings(autoRetryResumeEnabled = true))
+        assertEquals(true, preferences[SettingsStore.AUTO_RETRY_RESUME_ENABLED])
+        preferences.writeSettings(Settings(autoRetryResumeEnabled = false))
+        assertEquals(false, preferences[SettingsStore.AUTO_RETRY_RESUME_ENABLED])
     }
 
     @Test

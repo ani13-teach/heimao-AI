@@ -21,11 +21,12 @@ class PromptCachePolicyTest {
 
     @Test
     fun `auto enables only exact official HTTPS host and model overrides channel`() {
-        assertTrue(ProviderSetting.OpenAI().usesPromptCacheKey(params.model))
+        val automatic = proxy.copy(promptCacheKeyMode = PromptCacheKeyMode.AUTO)
+        assertTrue(automatic.copy(baseUrl = "https://api.openai.com/v1").usesPromptCacheKey(params.model))
         for (url in listOf(proxy.baseUrl, "https://api.openai.com.evil/v1", "http://api.openai.com/v1")) {
-            assertFalse(proxy.copy(baseUrl = url).usesPromptCacheKey(params.model))
+            assertFalse(automatic.copy(baseUrl = url).usesPromptCacheKey(params.model))
         }
-        assertTrue(proxy.copy(promptCacheKeyMode = PromptCacheKeyMode.ENABLED).usesPromptCacheKey(params.model))
+        assertTrue(proxy.usesPromptCacheKey(params.model))
         assertFalse(ProviderSetting.OpenAI().usesPromptCacheKey(params.model.copy(promptCacheKeyEnabled = false)))
         assertTrue(proxy.usesPromptCacheKey(params.model.copy(promptCacheKeyEnabled = true)))
         assertFalse(proxy.copy(promptCacheKeyMode = PromptCacheKeyMode.DISABLED).usesPromptCacheKey(params.model))
@@ -38,7 +39,9 @@ class PromptCachePolicyTest {
         val injected = body.withPromptCacheKey(provider, params)
         assertEquals(key, injected["prompt_cache_key"]?.jsonPrimitive?.content)
         assertEquals(1, body.size)
-        assertSame(body, body.withPromptCacheKey(proxy, params))
+        assertEquals(key, body.withPromptCacheKey(proxy, params)["prompt_cache_key"]?.jsonPrimitive?.content)
+        assertSame(body, body.withPromptCacheKey(proxy.copy(promptCacheKeyMode = PromptCacheKeyMode.AUTO), params))
+        assertSame(body, body.withPromptCacheKey(proxy.copy(promptCacheKeyMode = PromptCacheKeyMode.DISABLED), params))
         assertSame(body, body.withPromptCacheKey(provider, params.copy(promptCacheKey = null)))
         for (name in listOf("prompt_cache_key", "promptCacheKey")) {
             for (value in listOf(JsonPrimitive("custom"), JsonPrimitive(""), JsonNull)) {
@@ -93,10 +96,17 @@ class PromptCachePolicyTest {
     }
 
     @Test
-    fun `old channel and model settings retain conservative defaults`() {
+    fun `missing channel mode defaults enabled and explicit modes are preserved`() {
         val json = Json { ignoreUnknownKeys = true }
+        assertEquals(PromptCacheKeyMode.ENABLED, ProviderSetting.OpenAI().promptCacheKeyMode)
         val provider = json.decodeFromString<ProviderSetting.OpenAI>("{}")
-        assertEquals(PromptCacheKeyMode.AUTO, provider.promptCacheKeyMode)
+        assertEquals(PromptCacheKeyMode.ENABLED, provider.promptCacheKeyMode)
+        for (mode in PromptCacheKeyMode.entries) {
+            val saved = """{"promptCacheKeyMode":"${mode.name}"}"""
+            val configured = json.decodeFromString<ProviderSetting.OpenAI>(saved)
+            assertEquals(mode, configured.promptCacheKeyMode)
+            assertEquals(configured, json.decodeFromString<ProviderSetting.OpenAI>(json.encodeToString(ProviderSetting.OpenAI.serializer(), configured)))
+        }
         assertEquals(SessionAffinityMode.OFF, provider.sessionAffinity)
         val claude = json.decodeFromString<ProviderSetting.Claude>("{}")
         assertEquals(SessionAffinityMode.OFF, claude.sessionAffinity)

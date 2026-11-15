@@ -6,10 +6,12 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.core.UsageNormalizer
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.TextGenerationResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class StreamChunkHandlerTest {
@@ -62,6 +64,34 @@ class StreamChunkHandlerTest {
         assertEquals("search", tool.toolName)
         assertEquals("{\"q\":\"test\"}", tool.input)
         assertEquals(15, assistant.usage?.totalTokens)
+    }
+
+    @Test
+    fun `tool continuation never inherits the previous response usage`() {
+        val previous = listOf(
+            UIMessage.user("question"),
+            UIMessage.assistant("").copy(usage = UsageNormalizer.normalize(100, cacheReadTokens = 60)),
+        )
+        for (usage in listOf(
+            UsageNormalizer.normalize(120, cacheReadTokens = 0),
+            UsageNormalizer.normalize(120),
+        )) {
+            val handler = StreamChunkHandler(model)
+            var messages = handler.handle(previous, StreamChunk.TextDelta("text", "answer"))
+            assertNull(messages.last().usage)
+            messages = handler.handle(messages, StreamChunk.Usage(usage))
+            assertEquals(0, messages.last().usage?.cacheReadTokens)
+            assertEquals(usage.cacheReadReported, messages.last().usage?.cacheReadReported)
+
+            val result = TextGenerationResult(
+                id = "response", model = model.modelId, message = UIMessage.assistant("answer"), usage = usage,
+            )
+            assertEquals(usage, previous.handleTextGenerationResult(result, model).last().usage)
+        }
+        val missingUsage = TextGenerationResult(
+            id = "response", model = model.modelId, message = UIMessage.assistant("answer"),
+        )
+        assertNull(previous.handleTextGenerationResult(missingUsage, model).last().usage)
     }
 
     @Test

@@ -60,7 +60,7 @@ public final class IsolatedPythonService extends Service {
                     Os.dup2(diagnostic.getFileDescriptor(), OsConstants.STDOUT_FILENO);
                     mark(diagnosticOut, reply, "diagnostic:redirected");
                     for (String name : new String[]{"crypto_chaquopy", "ssl_chaquopy", "sqlite3_chaquopy",
-                            "crypto_python", "ssl_python", "sqlite3_python", "python3.13", "python3", "chaquopy_java"}) {
+                            "crypto_python", "ssl_python", "sqlite3_python", "python3.14", "python3", "chaquopy_java"}) {
                         stage = "loadLibrary:" + name;
                         report.putString("stage", stage);
                         mark(diagnosticOut, reply, stage);

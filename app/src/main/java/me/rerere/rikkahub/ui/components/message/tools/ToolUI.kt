@@ -90,6 +90,8 @@ private object DefaultToolUIRenderer : ToolUIRenderer {
  */
 object ToolUIRegistry {
     private val renderers: Map<String, ToolUIRenderer> = listOf(
+        ChatImageToolUI("generate_image"),
+        ChatImageToolUI("edit_image"),
         MemoryToolUI,
         MemoryWriteToolUI,
         SearchWebToolUI,

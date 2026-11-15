@@ -3,6 +3,8 @@ package me.rerere.rikkahub.utils
 import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.log.ChatLogCategory
 import me.rerere.rikkahub.data.log.ChatLogFile
 
 private const val TAG = "CrashHandler"
@@ -12,14 +14,16 @@ private const val KEY_STACKTRACE = "stacktrace"
 private const val MAX_STACKTRACE_LENGTH = 8000
 
 object CrashHandler {
-    fun install(context: Context) {
+    fun install(context: Context, settingsStore: SettingsStore) {
         val appContext = context.applicationContext
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             Log.e(TAG, "Uncaught exception on thread ${thread.name}", throwable)
             markCrashed(appContext, thread, throwable)
-            // 同一份运行日志里也留一条。崩溃线程上同步写，写失败不影响原有处理。
-            ChatLogFile.appendCrash(appContext, thread.name, throwable)
+            val settings = settingsStore.settingsFlow.value
+            if (!settings.init && ChatLogCategory.ERROR in settings.chatLogCategories) {
+                ChatLogFile.appendCrash(appContext, thread.name, throwable)
+            }
             defaultHandler?.uncaughtException(thread, throwable)
         }
     }

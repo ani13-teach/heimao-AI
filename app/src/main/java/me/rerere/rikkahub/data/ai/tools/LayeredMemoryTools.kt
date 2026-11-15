@@ -207,6 +207,7 @@ fun buildLayeredMemoryTools(json: Json, scopeId: String, repo: MemoryRepository)
     return listOf(
     Tool(
         name = "memory_read",
+        supportsParallelCalls = true,
         description = """
             Search or read memory on demand. No directory or ACTIVE body is automatically injected.
             Query before relying on user preferences, existing agreements, historical parameters or ongoing tasks;

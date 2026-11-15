@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import me.rerere.rikkahub.BuildConfig
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
@@ -60,8 +61,12 @@ class WorkspacePythonService : Service() {
                             }
                             val result = try {
                                 if (!Python.isStarted()) Python.start(AndroidPlatform(this@WorkspacePythonService))
-                                Python.getInstance().getModule("workspace_runner")
-                                    .callAttr("run", request).toString()
+                                val python = Python.getInstance()
+                                val version = python.getModule("platform").callAttr("python_version").toString()
+                                check(version == BuildConfig.PYTHON_VERSION) {
+                                    "Python $version does not match required ${BuildConfig.PYTHON_VERSION}"
+                                }
+                                python.getModule("workspace_runner").callAttr("run", request).toString()
                             } catch (error: Throwable) {
                                 JSONObject().put("exitCode", 1).put("stdout", "")
                                     .put("stderr", error.toString().take(128 * 1024))

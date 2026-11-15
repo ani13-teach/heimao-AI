@@ -78,6 +78,8 @@ import me.rerere.hugeicons.stroke.Text
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.data.datastore.chatModelProviders
+import me.rerere.rikkahub.data.datastore.AGGREGATE_PROVIDER_ID
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -166,11 +168,14 @@ fun ModelSelector(
     modifier: Modifier = Modifier,
     onlyIcon: Boolean = false,
     allowClear: Boolean = false,
+    allowAggregates: Boolean = false,
     onSelect: (Model) -> Unit
 ) {
+    val settings by koinInject<SettingsStore>().settingsFlow.collectAsStateWithLifecycle()
+    val selectableProviders = if (allowAggregates && type == ModelType.CHAT) settings.chatModelProviders() else providers
     val state = rememberModelListState(
         modelId = modelId,
-        providers = providers,
+        providers = selectableProviders,
         type = type,
     )
     val model = state.currentModel
@@ -303,10 +308,11 @@ private fun ColumnScope.ModelList(
     val settings = settingsStore.settingsFlow
         .collectAsStateWithLifecycle()
 
+    val favoriteProviders = settings.value.providers + providers.filter { it.id == AGGREGATE_PROVIDER_ID }
     val favoriteModels = settings.value.favoriteModels.mapNotNull { modelId ->
-        val model = settings.value.providers.findModelById(modelId) ?: return@mapNotNull null
+        val model = favoriteProviders.findModelById(modelId) ?: return@mapNotNull null
         if (model.type != modelType) return@mapNotNull null
-        val provider = model.findProvider(providers = settings.value.providers, checkOverwrite = false) ?: return@mapNotNull null
+        val provider = model.findProvider(providers = favoriteProviders, checkOverwrite = false) ?: return@mapNotNull null
         model to provider
     }
 
@@ -698,9 +704,8 @@ private fun ModelItem(
                         onLongClick = {
                             onDismiss()
                             navController.navigate(
-                                Screen.SettingProviderDetail(
-                                    providerSetting.id.toString()
-                                )
+                                if (providerSetting.id == AGGREGATE_PROVIDER_ID) Screen.SettingAggregateModels
+                                else Screen.SettingProviderDetail(providerSetting.id.toString())
                             )
                         },
                         onClick = { onSelect(model) },

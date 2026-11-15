@@ -68,6 +68,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.tools.chatImageTask
 import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.File02
@@ -108,6 +109,7 @@ fun ChatMessage(
     lastMessage: Boolean = false,
     onFork: () -> Unit,
     onRegenerate: () -> Unit,
+    onRegenerateNext: () -> Unit = {},
     onEdit: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
@@ -180,6 +182,18 @@ fun ChatMessage(
             }
         }
 
+        message.aggregateModelId?.let {
+            val actualModel = LocalSettings.current.providers.flatMap { it.models }.firstOrNull { it.id == message.modelId }
+            val owner = LocalSettings.current.providers.firstOrNull { provider -> provider.models.any { model -> model.id == message.modelId } }
+            if (actualModel != null) Text(
+                "${owner?.name.orEmpty()} / ${actualModel.modelId}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!loading && message.aggregateNextModelId != null) {
+                androidx.compose.material3.TextButton(onClick = onRegenerateNext) { Text("用下一个模型重新回答") }
+            }
+        }
         val showActions = if (lastMessage) {
             !loading
         } else {
@@ -344,7 +358,7 @@ private fun MessagePartsBlock(
                                 key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
                                     ChatMessageToolStep(
                                         tool = step.tool,
-                                        loading = loading && !step.tool.isExecuted,
+                                        loading = loading && (!step.tool.isExecuted || step.tool.chatImageTask?.status == "running"),
                                         onToolApproval = onToolApproval,
                                         onToolAnswer = onToolAnswer,
                                     )

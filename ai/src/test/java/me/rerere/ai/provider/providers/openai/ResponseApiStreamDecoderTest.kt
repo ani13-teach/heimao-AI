@@ -63,6 +63,7 @@ class ResponseApiStreamDecoderTest {
                 completionTokens = 20,
                 cachedTokens = 4,
                 cacheUsageReported = true,
+                cacheReadReported = true,
                 totalTokens = 30,
                 provider = "openai",
                 model = "test-model",

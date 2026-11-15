@@ -120,6 +120,12 @@ fun WorkspaceDetailPage(id: String) {
         val inputStream = context.contentResolver.openInputStream(uri) ?: return@rememberLauncherForActivityResult
         vm.importFile(inputStream, fileName)
     }
+    var importMenuExpanded by remember { mutableStateOf(false) }
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) vm.importDirectory(context.contentResolver, uri)
+    }
     var exportTarget by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*"),
@@ -147,11 +153,34 @@ fun WorkspaceDetailPage(id: String) {
                 navigationIcon = { BackButton() },
                 actions = {
                     if (pagerState.currentPage == 1) {
-                        IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
-                            Icon(
-                                HugeIcons.FileImport,
-                                contentDescription = stringResource(R.string.workspace_detail_import_file),
-                            )
+                        Box {
+                            IconButton(
+                                onClick = { importMenuExpanded = true },
+                                enabled = !state.importBusy,
+                            ) {
+                                Icon(HugeIcons.FileImport, contentDescription = "导入")
+                            }
+                            DropdownMenu(
+                                expanded = importMenuExpanded,
+                                onDismissRequest = { importMenuExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.workspace_detail_import_file)) },
+                                    leadingIcon = { Icon(HugeIcons.File02, contentDescription = null) },
+                                    onClick = {
+                                        importMenuExpanded = false
+                                        filePicker.launch(arrayOf("*/*"))
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("导入文件夹") },
+                                    leadingIcon = { Icon(HugeIcons.Folder01, contentDescription = null) },
+                                    onClick = {
+                                        importMenuExpanded = false
+                                        folderPicker.launch(null)
+                                    },
+                                )
+                            }
                         }
                     }
                     IconButton(onClick = { vm.refresh() }) {
@@ -854,13 +883,22 @@ private fun WorkspaceFilesPage(
             )
         }
 
+        if (state.importBusy) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("正在导入文件夹…", style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+
         state.error?.let { error ->
             item {
                 ErrorCard(error)
             }
         }
 
-        if (!state.loading && state.entries.isEmpty() && state.error == null) {
+        if (!state.loading && !state.importBusy && state.entries.isEmpty() && state.error == null) {
             item {
                 EmptyDirectoryState()
             }

@@ -33,8 +33,11 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.provider.isInterruptedReasoning
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.withPromptCacheKey
+import me.rerere.ai.provider.CacheRequestOutcome
+import me.rerere.ai.provider.observe
 import me.rerere.ai.provider.PromptCacheApi
 import me.rerere.ai.provider.observePromptCacheRequest
 import me.rerere.ai.provider.withSessionAffinity
@@ -108,17 +111,24 @@ class ResponseAPI(
 
         Log.i(TAG, "generateText: ${json.encodeToString(requestBody)}")
 
-        val response = client.newCall(request).await()
-        if (!response.isSuccessful) {
-            throw HttpException("Failed to get response: ${response.code} ${response.body.string()}", response.code)
+        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.RESPONSES, params, streaming = false)
+        return cacheCall.observe {
+            val response = client.newCall(request).await()
+            cacheCall?.response(response)
+            val bodyStr = response.body?.string() ?: ""
+            cacheCall?.wireEvent(bodyStr)
+            if (!response.isSuccessful) {
+                throw HttpException("Failed to get response: ${response.code} $bodyStr", response.code)
+            }
+
+            Log.i(TAG, "generateText: $bodyStr")
+            val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+            val output = parseResponseOutput(bodyJson)
+            cacheCall?.usage(output.usage)
+            cacheCall?.message(output.message)
+
+            output
         }
-
-        val bodyStr = response.body?.string() ?: ""
-        Log.i(TAG, "generateText: $bodyStr")
-        val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-        val output = parseResponseOutput(bodyJson)
-
-        return output
     }
 
     override suspend fun streamText(
@@ -148,7 +158,10 @@ class ResponseAPI(
 
         val decoder = ResponseApiStreamDecoder()
 
+        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.RESPONSES, params, streaming = true)
+
         fun sendChunks(chunks: Iterable<StreamChunk>) {
+            cacheCall?.chunks(chunks)
             chunks.forEach { chunk ->
                 trySend(chunk).onFailure { e ->
                     Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
@@ -157,6 +170,10 @@ class ResponseAPI(
         }
 
         val listener = object : EventSourceListener() {
+            override fun onOpen(eventSource: EventSource, response: Response) {
+                cacheCall?.response(response)
+            }
+
             override fun onEvent(
                 eventSource: EventSource,
                 id: String?,
@@ -164,22 +181,29 @@ class ResponseAPI(
                 data: String
             ) {
                 Log.d(TAG, "onEvent: $id/$type $data")
+                cacheCall?.wireEvent(data, type, id)
                 try {
                     val result = decoder.accept(SseEvent(id = id, event = type, data = data))
                     sendChunks(result.chunks)
-                    if (result.completed) close()
+                    if (result.completed) {
+                        cacheCall?.finish(CacheRequestOutcome.SUCCESS)
+                        close()
+                    }
                 } catch (e: Throwable) {
+                    cacheCall?.finish(CacheRequestOutcome.FAILED, e)
                     close(e)
                 }
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                response?.let { cacheCall?.response(it) }
                 var exception = t
 
                 t?.printStackTrace()
                 println("[onFailure] 发生错误: ${t?.javaClass?.name} ${t?.message} / $response")
 
                 val bodyRaw = response?.body?.stringSafe()
+                bodyRaw?.let { cacheCall?.wireEvent(it, "error") }
                 try {
                     if (!bodyRaw.isNullOrBlank()) {
                         val bodyElement = Json.parseToJsonElement(bodyRaw)
@@ -193,13 +217,21 @@ class ResponseAPI(
                 } finally {
                     // 错误体不是 JSON（例如网关的 HTML 错误页）时也得报错，
                     // 拿 null 关流会变成空回复，上层看不到任何异常。
-                    close(exception ?: httpResponseFailure(response, bodyRaw))
+                    val failure = exception ?: httpResponseFailure(response, bodyRaw)
+                    cacheCall?.finish(CacheRequestOutcome.FAILED, failure)
+                    close(failure)
                 }
             }
 
             override fun onClosed(eventSource: EventSource) {
-                sendChunks(decoder.onClosed())
-                close()
+                try {
+                    sendChunks(decoder.onClosed())
+                    cacheCall?.finish(CacheRequestOutcome.SUCCESS)
+                    close()
+                } catch (error: Exception) {
+                    cacheCall?.finish(CacheRequestOutcome.FAILED, error)
+                    close(error)
+                }
             }
         }
 
@@ -208,6 +240,7 @@ class ResponseAPI(
 
         awaitClose {
             println("[awaitClose] 关闭eventSource ")
+            cacheCall?.finish(CacheRequestOutcome.CANCELLED)
             eventSource.cancel()
         }
         // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
@@ -330,7 +363,7 @@ class ResponseAPI(
     }
 
     private fun JsonArrayBuilder.addAssistantItems(message: UIMessage) {
-        val groups = groupPartsByToolBoundary(message.parts)
+        val groups = groupPartsByToolBoundary(message.parts.filterNot { it.isInterruptedReasoning() })
         val contentBuffer = mutableListOf<UIMessagePart>()
 
         for (group in groups) {

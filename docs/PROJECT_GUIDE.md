@@ -50,9 +50,9 @@ git remote -v
 
 精简后已无 `speech`、`web` 和 `web-ui` 模块；ASR/TTS、快捷消息、角色卡导入、Lorebook 与旧更新/赞助/关于入口已移除。Android WebView、Mode Injection、普通助手/附件、导出分享继续保留。后来恢复的运行日志不能与早期删除的请求日志入口混为一谈。
 
-自动上下文压缩由 `ContextBlocks.kt` 与 `GenerationHandler.kt` 实现，在普通发送、重新生成和工具续跑请求前检查完整上下文预算。较早且完整结束的历史合并为一份滚动摘要，原聊天记录保留，当前轮和最近一个完整轮保留全文。未达到阈值时，复用完全相同的摘要消息并追加近期历史；达到阈值后，将旧摘要和新增可压缩历史一起生成一份新摘要。全局触发长度与压缩目标在模型设置中配置，默认分别为估算的 100000 和 10000 token；触发长度为 0 时停止更新摘要，已有摘要继续使用。摘要块通过来源内容、选中消息路径、会话与助手归属校验，失效块不参与发送。支持工具调用的模型可使用 `context_search` 搜索本会话当前分支的摘要或块内原文，使用 `context_read` 分页回查；原文回查每次最多 2048、每个当前用户轮最多 4096 估算 token，不读取隐藏思考或二进制附件。旧摘要仅在来源有效且不覆盖近期保护轮时导入。
+自动上下文压缩由 `ContextBlocks.kt` 与 `GenerationHandler.kt` 实现，在普通发送、重新生成和工具续跑请求前检查完整上下文预算。较早且完整结束的历史合并为一份滚动摘要，原聊天记录保留，当前轮和最近一个完整轮保留全文。未达到阈值时，复用完全相同的摘要消息并追加近期历史；达到阈值后，将旧摘要和新增可压缩历史一起生成一份新摘要。全局触发长度与压缩目标在模型设置中配置，默认分别为估算的 100000 和 10000 token；触发长度为 0 时完全跳过自动压缩与旧摘要投影，使用历史原文。摘要块通过来源内容、选中消息路径、会话与助手归属校验，失效块不参与发送。旧摘要仅在来源有效且不覆盖近期保护轮时导入。
 
-摘要块保存在 Room 32 的 `context_block` 表中，与原件在同一事务提交；删除会话时级联删除。数据库迁移为 31→32，31 版工作区备份先在隔离暂存副本升级，通过 32 版结构校验后激活。普通聊天导出仍使用原始选中消息。滚动摘要使用 formatVersion=2 的不可变快照，沿用现有表结构。旧版块在下次达到阈值时合并；历史快照保留，当前分支来源有效的旧 ID 仍可回读。必留内容超过目标、摘要请求或输出超出预算时停止该次请求并返回错误。旧的手动压缩入口和按消息条数限制上下文的设置已移除。
+摘要块保存在 Room 32 的 `context_block` 表中，与原件在同一事务提交；删除会话时级联删除。数据库迁移为 31→32，31 版工作区备份先在隔离暂存副本升级，通过 32 版结构校验后激活。普通聊天导出仍使用原始选中消息。滚动摘要使用 formatVersion=2 的不可变快照，沿用现有表结构。旧版块在下次达到阈值时合并，历史快照保留。必留内容超过目标、摘要请求或输出超出预算时停止该次请求并返回错误。旧的手动压缩入口和按消息条数限制上下文的设置已移除。
 
 ## 4. 模块与主调用链
 
@@ -85,6 +85,16 @@ ChatPage / ChatVM
 
 核心概念：Assistant 是助手配置；Conversation 是持久会话；MessageNode 持有可切换的备选消息；UIMessage 是含文本、图片、reasoning、tool 等 part 的消息。修改可见分支时，不能误把所有备选消息当作当前模型上下文。
 
+聊天生图通过 `generate_image`、`edit_image` 和 `list_chat_images` 工具接入。`ChatImageTools.kt` 从当前选中原件解析图片编号与历史要求，`ChatImageExecution.kt` 在发送请求前及每张成图保存后同步提交任务状态，`ImageGenerationService.kt` 与独立生图页共用 OpenAI 兼容图片接口。任务要求、参考编号和状态存入工具 metadata，成图作为托管附件保存在工具输出中，随聊天导出与备份，无新增数据库表。文字模型接收图片编号，看图模型可接收成图；上下文摘要不影响工具从原件查找图片。生图模型及参考图能力在模型配置页设置。图片请求关闭连接失败自动重发，同一用户轮内相同请求复用任务记录；手动重试建立新工具调用并保留原要求。尺寸可省略，依次取 `previous_image_id` 的已存尺寸、第一张参考图的已存生成尺寸、`auto`；显式 `auto` 覆盖继承。参数定义限定标准像素格式，执行前兼容乘号、大写 X 与分隔符两侧空格。参数错误返回 `status=invalid_arguments`、`request_submitted=false`、字段及原值，模型可在同一用户轮内纠正后再调用一次；实际生图失败、取消和中断仍需用户明确要求重试。
+
+### 搜索结果
+
+`data/ai/tools/WebSearchContent.kt` 在模型请求前，将内置 `search_web` / `scrape_web` 和 Tavily MCP 搜索、提取结果整理为标题、网址和正文列表。正文完整保留服务商返回的文本，优先使用 `raw_content` / `rawContent`；搜索服务只返回摘要时，需要通过网页读取工具获取页面内容。失败结果保留网址及错误信息，未知格式原样传递。
+
+整理仅作用于模型请求副本，工具原始返回仍随会话保存，供界面、导出和备份使用，不依赖工作区，不修改数据库结构。历史摘要仍按模型配置生效。
+
+回归测试：app `data/ai/tools/WebSearchContentTest.kt` 和 `data/ai/WebSearchPromptIntegrationTest.kt`。
+
 ### 源码定位
 
 以下路径相对 `app/src/main/java/me/rerere/rikkahub/`：
@@ -92,6 +102,7 @@ ChatPage / ChatVM
 | 功能 | 入口 |
 | --- | --- |
 | 生成与会话服务 | `data/ai/GenerationHandler.kt`、`service/ChatService.kt` |
+| 聊天生图与连续改图 | `data/ai/tools/ChatImageTools.kt`、`data/ai/ChatImageExecution.kt`、`data/ai/ImageGenerationService.kt` |
 | 输入/输出转换 | `data/ai/transformers/Transformer.kt` |
 | AI 文件与有限命令工具 | `data/ai/tools/WorkspaceTools.kt` |
 | 历史参考工具 | `data/ai/tools/ConversationTools.kt` |
@@ -120,8 +131,7 @@ AI 文件读写、编辑只接受 `/workspace` 或其子路径，走工作区文
 
 工作区保留独立文件区、HOME 和临时目录，命令路径映射为 `/workspace`、`/root`/`/home`、`/tmp`。Python 通过 Chaquopy 在同 UID、`exported=false` 的 `:workspace_python` 工作进程执行；正常完成、超时和取消后都终止整个进程并确认退出，未确认时保留终止待处理状态。该进程不是 Android isolatedProcess；路径映射与进程重建不构成安全隔离，不能声称阻止 Python 读取应用数据、调用原生能力或联网。AI 文件工具的 `/workspace` 路径边界和助手/会话归属检查不变。
 
-Codemode 工具描述要求多步文件任务、批量读写、重复命令和结果筛选统计默认优先；单次简单操作可直接调用工具。实际仍只有 `read`、`write`、`edit`、`shell` 四种工作区调用，全部串行（包括 `Promise.all`），仅通过 `text(...)` 返回文本结果。
-
+普通工具调用由 `ToolInvocationExecutor.kt` 调度。`Tool.supportsParallelCalls` 默认关闭，内置搜索、网页读取、文件读取、历史查询和分层记忆读取显式开启；相邻只读调用每批最多并行 4 项，其他调用作为顺序屏障。结果在生成所在协程逐项持久化和发布，消息中的工具顺序保持模型原始顺序，持久化失败会停止后续调用。工作区只读权限检查和文件导出使用共享读锁，写入、命令、备份及权限变更使用独占锁；取消时保留已完成结果。旧执行记录的数据结构、显示、导出和中断恢复继续兼容。
 ### 旧 Linux 工作区迁移
 
 - 迁移到独立 HOME，复制并核对旧私有 `linux/root`；已有独立 HOME 的工作区沿用其 HOME。
@@ -168,10 +178,10 @@ Codemode 工具描述要求多步文件任务、批量读写、重复命令和�
 | Android SDK | compileSdk / targetSdk 37，minSdk 26；本机 `C:/Android/Sdk` |
 | NDK | 28.2.13676358，当前 AGP 默认值，项目未显式指定 ndkVersion |
 | CMake | 3.22.1（`workspace/build.gradle.kts`） |
-| ABI | arm64-v8a、x86_64，另产 universal APK |
+| ABI | 默认 arm64-v8a；`-PtargetAbis=x86_64` 可单独构建模拟器包，两种架构可用逗号分隔 |
 | App 版本 | 2.4.19 / versionCode 187，以 `app/build.gradle.kts` 为准 |
-| 本地 Python | Chaquopy 17.1.0 / Python 3.13；构建机 `python` 必须同主次版本 |
-| 固定 Python 依赖 | numpy 1.26.2、pandas 2.1.3、matplotlib 3.8.4、openpyxl 3.1.5 |
+| 本地 Python | Chaquopy 17.1.0；`.python-version` 固定 3.13.16，构建机完整版本必须一致 |
+| 固定 Python 依赖 | `app/requirements.txt` 固定 numpy、pandas、matplotlib、openpyxl 及全部间接依赖 |
 
 1. 安装 JDK、SDK 平台 37、对应构建工具、NDK 与 CMake；将 `JAVA_HOME`、`ANDROID_HOME`/`ANDROID_SDK_ROOT` 指向实际目录。
 2. 在仓库根建立 `local.properties`，它已被 Git 忽略。例如：
@@ -181,6 +191,8 @@ sdk.dir=C\:\\Android\\Sdk
 ```
 
 3. 完整 APK 构建需要由项目维护者提供自己的 `app/google-services.json`，不要使用随机配置或提交私有配置。
+
+构建会检查 `.python-version` 是否由当前 Chaquopy 提供，并核对本机解释器的完整版本；不匹配时停止。解释器按 `-PbuildPython`、`HEIMAO_BUILD_PYTHON`、`local.properties` 的 `python.executable`、默认 `python` 的顺序选择，验证后使用绝对路径。应用 Python 工作进程启动时再次核对完整版本。源码、依赖和标准库必须成功编译为 Python 字节码。CI 从同一 `.python-version` 配置解释器。
 
 Python 依赖打包使用 `prune<Variant>PythonRequirements` Sync 任务，将 Chaquopy 安装输出复制到 `app/build/python/prunedRequirements/<variant>/`，仅排除 numpy、pandas、matplotlib、mpl_toolkits 的 `tests` 目录，再生成 `.imy` 和 `build.json`。保留原安装输出、`testing`、`_testing`、字体和运行库；依赖升级或 Chaquopy 插件升级时需复核该任务衔接，并执行 `AndroidWorkspacePythonExecutorTest` 验证计算、中文绘图和 Excel 读写。Android 语言资源只打包应用已有的英语、日语、韩语、俄语和简繁中文。
 4. 在仓库根执行：

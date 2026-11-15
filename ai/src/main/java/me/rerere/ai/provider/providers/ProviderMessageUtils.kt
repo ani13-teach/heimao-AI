@@ -45,6 +45,9 @@ internal fun groupPartsByToolBoundary(parts: List<UIMessagePart>): List<PartGrou
     for (part in parts) {
         if (part is UIMessagePart.Tool && part.isExecuted) {
             flushContent()
+            if (currentTools.isNotEmpty() && currentTools.last().callGroupId != part.callGroupId) {
+                flushTools()
+            }
             currentTools.add(part)
         } else {
             flushTools()

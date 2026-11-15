@@ -2,15 +2,12 @@ package me.rerere.rikkahub.data.ai
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonNull
 import me.rerere.ai.core.Tool
@@ -22,7 +19,6 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.codemodeExecution
 import me.rerere.ai.ui.withCodemodeExecution
-import me.rerere.rikkahub.data.ai.codemode.CodemodeTraceContext
 import me.rerere.rikkahub.data.ai.tools.WorkspaceAptToolCall
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,10 +26,14 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 
 class ToolInvocationExecutorTest {
-    private val running = CodemodeExecution(startedAt = 1)
-    private val output = listOf(UIMessagePart.Text("parent output"))
+    private val output = listOf(UIMessagePart.Text("result"))
+
+    private fun call(id: String, name: String = "search_web") = UIMessagePart.Tool(
+        toolCallId = id, toolName = name, input = "{}", approvalState = ToolApprovalState.Approved,
+    )
 
     @Test
     fun `raw invocation preserves call context and cancellation`() = runBlocking {
@@ -48,96 +48,163 @@ class ToolInvocationExecutorTest {
     }
 
     @Test
-    fun `executor waits for durable ack and checkpoints emit in collecting flow context`() = runBlocking {
+    fun `parallel calls overlap and respect the concurrency limit`() = runBlocking {
         withTimeout(5_000) {
-            val events = mutableListOf<String>()
+            val active = AtomicInteger()
+            val peak = AtomicInteger()
+            val release = CompletableDeferred<Unit>()
+            val completed = mutableListOf<String>()
+            executeToolCalls(
+                calls = (1..9).map { call(it.toString()) },
+                canRunInParallel = { true },
+                execute = {
+                    val count = active.incrementAndGet()
+                    peak.updateAndGet { previous -> maxOf(previous, count) }
+                    if (count == MAX_PARALLEL_TOOL_CALLS) release.complete(Unit)
+                    release.await()
+                    active.decrementAndGet()
+                    it.copy(output = output)
+                },
+                onCompleted = { completed += it.toolCallId },
+            )
+            assertEquals(MAX_PARALLEL_TOOL_CALLS, peak.get())
+            assertEquals((1..9).map(Int::toString).toSet(), completed.toSet())
+            assertEquals(0, active.get())
+        }
+    }
+
+    @Test
+    fun `completion publishes immediately on the collecting flow context`() = runBlocking {
+        withTimeout(5_000) {
+            val fastSaved = CompletableDeferred<Unit>()
             val values = flow {
-                val result = invokeWithCodemodeCheckpoints(
+                executeToolCalls(
+                    calls = listOf(call("slow"), call("fast")),
+                    canRunInParallel = { true },
                     execute = {
-                        withContext(Dispatchers.Default) {
-                            currentCoroutineContext()[CodemodeTraceContext]!!.checkpoint(running)
-                            events += "operation"
-                            currentCoroutineContext()[CodemodeTraceContext]!!.checkpoint(
-                                running.copy(status = CodemodeStatus.SUCCEEDED)
-                            )
-                            output
-                        }
+                        if (it.toolCallId == "slow") fastSaved.await()
+                        it.copy(output = output)
                     },
-                    checkpoint = {
-                        events += "saved ${it.status}"
-                        emit(it.status)
+                    onCompleted = {
+                        emit(it.toolCallId)
+                        if (it.toolCallId == "fast") fastSaved.complete(Unit)
                     },
                 )
-                assertEquals(output, result)
             }.toList()
-            assertEquals(listOf(CodemodeStatus.RUNNING, CodemodeStatus.SUCCEEDED), values)
-            assertEquals(listOf("saved RUNNING", "operation", "saved SUCCEEDED"), events)
+            assertEquals(listOf("fast", "slow"), values)
         }
     }
 
     @Test
-    fun `failed checkpoint prevents writes and following operations`() = runBlocking {
-        for (failAt in listOf(1, 2)) {
-            var writes = 0
-            var checkpoints = 0
-            val diskFailure = IOException("disk unavailable")
-            val failure = runCatching {
-                invokeWithCodemodeCheckpoints(
-                    execute = {
-                        repeat(2) {
-                            currentCoroutineContext()[CodemodeTraceContext]!!.checkpoint(running)
-                            writes++
-                        }
-                        output
-                    },
-                    checkpoint = {
-                        if (++checkpoints == failAt) throw diskFailure
-                    },
-                )
-            }.exceptionOrNull()
-            assertTrue(failure is CodemodeCheckpointException)
-            assertTrue(generateSequence(failure) { it.cause }.any { it === diskFailure })
-            assertEquals(failAt - 1, writes)
-            assertEquals(failAt, checkpoints)
-        }
+    fun `mutations and unknown tools are barriers between read batches`() = runBlocking {
+        val events = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val names = listOf("workspace_read_file", "workspace_write_file", "workspace_read_file", "external", "workspace_shell")
+        executeToolCalls(
+            calls = names.mapIndexed { index, name -> call(index.toString(), name) },
+            canRunInParallel = { it.toolName == "workspace_read_file" },
+            execute = { events += "execute " + it.toolCallId; it.copy(output = output) },
+            onCompleted = { events += "save " + it.toolCallId },
+        )
+        assertEquals(names.indices.flatMap { listOf("execute $it", "save $it") }, events)
+        assertFalse(Tool(name = "external", description = "", execute = { output }).supportsParallelCalls)
     }
 
     @Test
-    fun `cancellation while checkpoint waits does not start the operation`() = runBlocking {
+    fun `failed checkpoint prevents following mutations`() = runBlocking {
+        val executed = mutableListOf<String>()
+        val diskFailure = IOException("disk unavailable")
+        val failure = runCatching {
+            executeToolCalls(
+                calls = listOf(call("read"), call("write", "workspace_write_file")),
+                canRunInParallel = { it.toolName == "search_web" },
+                execute = { executed += it.toolCallId; it.copy(output = output) },
+                onCompleted = { throw ToolCheckpointException(diskFailure) },
+            )
+        }.exceptionOrNull()
+        assertTrue(failure is ToolCheckpointException)
+        assertSame(diskFailure, generateSequence(failure) { it.cause }.last())
+        assertEquals(listOf("read"), executed)
+    }
+
+    @Test
+    fun `cancellation stops pending work and retains a completed result being saved`() = runBlocking {
         withTimeout(5_000) {
-            var writes = 0
+            val waiting = CompletableDeferred<Unit>()
             val saving = CompletableDeferred<Unit>()
-            coroutineScope {
-                val job = launch {
-                    invokeWithCodemodeCheckpoints(
-                        execute = {
-                            currentCoroutineContext()[CodemodeTraceContext]!!.checkpoint(running)
-                            writes++
-                            output
-                        },
-                        checkpoint = {
-                            saving.complete(Unit)
-                            awaitCancellation()
-                        },
-                    )
-                }
-                saving.await()
-                job.cancel()
-                job.join()
+            val stopped = CompletableDeferred<Unit>()
+            val retained = mutableListOf<String>()
+            val job = launch {
+                executeToolCalls(
+                    calls = listOf(call("finished"), call("waiting"), call("never", "workspace_write_file")),
+                    canRunInParallel = { it.toolName == "search_web" },
+                    execute = {
+                        if (it.toolCallId == "waiting") {
+                            waiting.complete(Unit)
+                            try { awaitCancellation() } finally { stopped.complete(Unit) }
+                        }
+                        check(it.toolCallId != "never")
+                        waiting.await()
+                        it.copy(output = output)
+                    },
+                    onCompleted = { saving.complete(Unit); awaitCancellation() },
+                    onCancelled = { results -> retained += results.map { it.toolCallId } },
+                )
             }
-            assertEquals(0, writes)
+            saving.await()
+            job.cancel()
+            job.join()
+            assertTrue(stopped.isCompleted)
+            assertEquals(listOf("finished"), retained)
         }
     }
 
     @Test
-    fun `recovered execution is completed for scheduling without replay and preserves completed steps`() {
+    fun `cancelled save after a mutation retains its completed result`() = runBlocking {
+        withTimeout(5_000) {
+            val saving = CompletableDeferred<Unit>()
+            val retained = mutableListOf<String>()
+            val job = launch {
+                executeToolCalls(
+                    calls = listOf(call("written", "workspace_write_file"), call("never")),
+                    canRunInParallel = { false },
+                    execute = {
+                        check(it.toolCallId == "written")
+                        it.copy(output = output)
+                    },
+                    onCompleted = { saving.complete(Unit); awaitCancellation() },
+                    onCancelled = { results -> retained += results.map { it.toolCallId } },
+                )
+            }
+            saving.await()
+            job.cancel()
+            job.join()
+            assertEquals(listOf("written"), retained)
+        }
+    }
+
+    @Test
+    fun `tool cancellation propagates without waiting forever for a result`() = runBlocking {
+        val failure = runCatching {
+            withTimeout(5_000) {
+                executeToolCalls(
+                    calls = listOf(call("cancel")),
+                    canRunInParallel = { true },
+                    execute = { throw CancellationException("tool stopped") },
+                    onCompleted = { error("No successful result") },
+                )
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is CancellationException)
+        assertEquals("tool stopped", failure?.message)
+    }
+
+    @Test
+    fun `recovered execution cannot replay and preserves completed steps`() {
         val succeeded = CodemodeOperation("1", "workspace_write_file", JsonNull, 1,
             status = CodemodeStatus.SUCCEEDED, finishedAt = 2)
         val active = CodemodeOperation("2", "workspace_edit_file", JsonNull, 3)
-        val tool = UIMessagePart.Tool(toolCallId = "parent", toolName = "codemode", input = "{}",
-            approvalState = ToolApprovalState.Approved).withCodemodeExecution(
-            running.copy(operations = listOf(succeeded, active))
-        )
+        val running = CodemodeExecution(startedAt = 1, operations = listOf(succeeded, active))
+        val tool = call("parent", "codemode").withCodemodeExecution(running)
         val recovered = listOf(UIMessage.assistant("").copy(parts = listOf(tool)))
             .interruptRunningCodemode().single().getTools().single()
         assertTrue(recovered.isExecuted)

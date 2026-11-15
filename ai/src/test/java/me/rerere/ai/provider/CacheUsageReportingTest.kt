@@ -59,10 +59,32 @@ class CacheUsageReportingTest {
             val zero = parse(target, method, body(true))!!
             assertEquals(target.javaClass.simpleName, false, missing.cacheUsageReported)
             assertEquals(target.javaClass.simpleName, true, zero.cacheUsageReported)
+            assertEquals(target.javaClass.simpleName, false, missing.cacheReadReported)
+            assertEquals(target.javaClass.simpleName, true, zero.cacheReadReported)
             assertEquals(100, missing.promptTokens)
             assertEquals(0, missing.cacheReadTokens)
             assertEquals(0, zero.cacheReadTokens)
         }
+    }
+
+    @Test
+    fun `explicit zero cache read replaces an earlier positive stream count`() {
+        val earlier = UsageNormalizer.normalize(totalInputTokens = 100, cacheReadTokens = 60)
+        val terminal = UsageNormalizer.normalize(totalInputTokens = 120, cacheReadTokens = 0)
+        val merged = earlier.merge(terminal)
+        assertEquals(120, merged.promptTokens)
+        assertEquals(0, merged.cacheReadTokens)
+        assertEquals(0, merged.cachedTokens)
+        assertEquals(true, merged.cacheReadReported)
+    }
+
+    @Test
+    fun `write only usage preserves earlier read evidence within the same response`() {
+        val earlier = UsageNormalizer.normalize(totalInputTokens = 100, cacheReadTokens = 60)
+        val terminal = UsageNormalizer.normalize(totalInputTokens = null, cacheWriteTokens = 20)
+        val merged = earlier.merge(terminal)
+        assertEquals(60, merged.cacheReadTokens)
+        assertEquals(20, merged.cacheWriteTokens)
     }
 
     @Test
@@ -71,11 +93,13 @@ class CacheUsageReportingTest {
         val terminal = UsageNormalizer.normalize(totalInputTokens = null, completionTokens = 20)
         val merged = read.merge(terminal)
         assertEquals(true, merged.cacheUsageReported)
+        assertEquals(true, merged.cacheReadReported)
         assertEquals(60, merged.cacheReadTokens)
         assertEquals(100, merged.promptTokens)
         assertEquals(20, merged.completionTokens)
         assertEquals(false, terminal.merge(terminal).cacheUsageReported)
         val legacy = Json.decodeFromString<TokenUsage>("""{"promptTokens":100}""")
         assertNull(legacy.cacheUsageReported)
+        assertNull(legacy.cacheReadReported)
     }
 }

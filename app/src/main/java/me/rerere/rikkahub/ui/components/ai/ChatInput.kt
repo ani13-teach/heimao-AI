@@ -222,6 +222,7 @@ fun ChatInput(
                             // Model Picker
                             ModelSelector(
                                 modelId = assistant.chatModelId ?: settings.chatModelId,
+                                allowAggregates = true,
                                 providers = settings.providers,
                                 onSelect = {
                                     onUpdateChatModel(it)

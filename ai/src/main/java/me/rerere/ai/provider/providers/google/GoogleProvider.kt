@@ -33,6 +33,8 @@ import me.rerere.ai.core.UsageNormalizer
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.inPromptOrder
 import me.rerere.ai.provider.LogicalPrompt
+import me.rerere.ai.provider.CacheRequestOutcome
+import me.rerere.ai.provider.observe
 import me.rerere.ai.provider.PromptCacheApi
 import me.rerere.ai.provider.observePromptCacheRequest
 import me.rerere.ai.provider.Modality
@@ -61,6 +63,7 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
+import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.removeElements
 import me.rerere.ai.util.stringSafe
 import me.rerere.ai.util.toHeaders
@@ -90,7 +93,13 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
     private fun buildUrl(providerSetting: ProviderSetting.Google, path: String): HttpUrl {
         return if (!providerSetting.vertexAI) {
-            "${providerSetting.baseUrl}/$path".toHttpUrl()
+            val baseUrl = providerSetting.baseUrl.trim().trimEnd('/')
+            val apiBaseUrl = if (Regex("/v\\d+(?:(?:alpha|beta)\\d*)?$").containsMatchIn(baseUrl)) {
+                baseUrl
+            } else {
+                "$baseUrl/v1beta"
+            }
+            "$apiBaseUrl/$path".toHttpUrl()
         } else if (providerSetting.useServiceAccount) {
             "https://aiplatform.googleapis.com/v1/projects/${providerSetting.projectId}/locations/${providerSetting.location}/$path".toHttpUrl()
         } else {
@@ -126,41 +135,61 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
     override suspend fun listModels(providerSetting: ProviderSetting.Google): List<Model> =
         withContext(Dispatchers.IO) {
-            val url = buildUrl(providerSetting = providerSetting, path = "models?pageSize=100")
+            val url = buildUrl(providerSetting = providerSetting, path = "models")
+                .newBuilder().addQueryParameter("pageSize", "100").build()
             val request = transformRequest(
                 providerSetting = providerSetting,
-                request = Request.Builder()
-                    .url(url)
-                    .get()
-                    .build()
+                request = Request.Builder().url(url).get().build()
             )
-            val response = client.newCall(request).await()
-            if (response.isSuccessful) {
-                val body = response.body?.string() ?: error("empty body")
-                Log.d(TAG, "listModels: $body")
-                val bodyObject = json.parseToJsonElement(body).jsonObject
-                val models = bodyObject["models"]?.jsonArray ?: return@withContext emptyList()
-
-                models.mapNotNull {
-                    val modelObject = it.jsonObject
-
-                    // 忽略非chat/embedding模型
-                    val supportedGenerationMethods =
-                        modelObject["supportedGenerationMethods"]!!.jsonArray
-                            .map { method -> method.jsonPrimitive.content }
-                    if ("generateContent" !in supportedGenerationMethods && "embedContent" !in supportedGenerationMethods) {
+            val models = mutableListOf<Model>()
+            val visitedPageTokens = mutableSetOf<String>()
+            var pageToken: String? = null
+            do {
+                val pageUrl = url.newBuilder().apply {
+                    pageToken?.let { addQueryParameter("pageToken", it) }
+                }.build()
+                val bodyObject = client.newCall(request.newBuilder().url(pageUrl).build()).await().use { response ->
+                    val body = response.body.string()
+                    if (!response.isSuccessful) {
+                        throw HttpException("Failed to get models: ${response.code} $body", response.code)
+                    }
+                    json.parseToJsonElement(body).jsonObject.also { bodyJson ->
+                        bodyJson["error"]?.let { throw it.parseErrorDetail(response.code) }
+                    }
+                }
+                val entries = bodyObject["models"] as? JsonArray
+                    ?: bodyObject["data"] as? JsonArray
+                    ?: if (bodyObject.isEmpty()) JsonArray(emptyList()) else error("Invalid models response")
+                models += entries.mapNotNull { entry ->
+                    val modelObject = entry as? JsonObject ?: return@mapNotNull null
+                    val modelId = ((modelObject["name"] as? JsonPrimitive)?.contentOrNull
+                        ?: (modelObject["id"] as? JsonPrimitive)?.contentOrNull)
+                        ?.removePrefix("models/")?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    val methods = (modelObject["supportedGenerationMethods"] as? JsonArray)
+                        ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    // 中转服务可能省略方法列表；仅在明确声明时过滤不支持的模型。
+                    if (methods != null && "generateContent" !in methods && "embedContent" !in methods) {
                         return@mapNotNull null
                     }
-
+                    val displayName = ((modelObject["displayName"] as? JsonPrimitive)?.contentOrNull
+                        ?: (modelObject["display_name"] as? JsonPrimitive)?.contentOrNull)
+                        ?.takeIf { it.isNotBlank() } ?: modelId
                     Model(
-                        modelId = modelObject["name"]!!.jsonPrimitive.content.substringAfter("/"),
-                        displayName = modelObject["displayName"]!!.jsonPrimitive.content,
-                        type = if ("generateContent" in supportedGenerationMethods) ModelType.CHAT else ModelType.EMBEDDING,
+                        modelId = modelId,
+                        displayName = displayName,
+                        type = if (methods != null && "generateContent" !in methods && "embedContent" in methods) {
+                            ModelType.EMBEDDING
+                        } else {
+                            ModelType.CHAT
+                        },
                     )
                 }
-            } else {
-                emptyList()
-            }
+                pageToken = (bodyObject["nextPageToken"] as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+                check(pageToken == null || visitedPageTokens.add(pageToken)) { "Repeated models page token" }
+            } while (pageToken != null)
+            models.distinctBy { it.modelId }
         }
 
     override suspend fun generateText(
@@ -191,26 +220,34 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 .build()
         )
 
-        val response = client.newCall(request).await()
-        if (!response.isSuccessful) {
-            throw HttpException("Failed to get response: ${response.code} ${response.body?.string()}", response.code)
-        }
+        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.GEMINI, params, streaming = false)
+        cacheCall.observe {
+            val response = client.newCall(request).await()
+            cacheCall?.response(response)
+            val bodyStr = response.body?.string() ?: ""
+            cacheCall?.wireEvent(bodyStr)
+            if (!response.isSuccessful) {
+                throw HttpException("Failed to get response: ${response.code} $bodyStr", response.code)
+            }
 
-        val bodyStr = response.body?.string() ?: ""
-        val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+            val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
 
-        val candidate = bodyJson["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-            ?: error("No candidates in response")
-        TextGenerationResult(
-            id = Uuid.random().toString(),
-            model = params.model.modelId,
-            message = parseMessage(candidate),
-            finishReason = candidate["finishReason"]?.jsonPrimitive?.contentOrNull,
-            usage = parseUsageMeta(
-                bodyJson["usageMetadata"] as? JsonObject,
+            val candidate = bodyJson["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                ?: error("No candidates in response")
+            TextGenerationResult(
+                id = Uuid.random().toString(),
                 model = params.model.modelId,
-            ),
-        )
+                message = parseMessage(candidate),
+                finishReason = candidate["finishReason"]?.jsonPrimitive?.contentOrNull,
+                usage = parseUsageMeta(
+                    bodyJson["usageMetadata"] as? JsonObject,
+                    model = params.model.modelId,
+                ),
+            ).also {
+                cacheCall?.usage(it.usage)
+                cacheCall?.message(it.message)
+            }
+        }
     }
 
     override suspend fun streamText(
@@ -246,7 +283,10 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         val responseId = Uuid.random().toString()
         val decoder = GoogleStreamDecoder(responseId, params.model.modelId)
 
+        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.GEMINI, params, streaming = true)
+
         fun sendChunks(chunks: Iterable<StreamChunk>) {
+            cacheCall?.chunks(chunks)
             chunks.forEach { chunk ->
                 trySend(chunk).onFailure { e ->
                     Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
@@ -255,6 +295,10 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         }
 
         val listener = object : EventSourceListener() {
+            override fun onOpen(eventSource: EventSource, response: Response) {
+                cacheCall?.response(response)
+            }
+
             override fun onEvent(
                 eventSource: EventSource,
                 id: String?,
@@ -262,12 +306,17 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 data: String
             ) {
                 Log.i(TAG, "onEvent: $data")
+                cacheCall?.wireEvent(data, type, id)
 
                 try {
                     val result = decoder.accept(SseEvent(id = id, event = type, data = data))
                     sendChunks(result.chunks)
-                    if (result.completed) close()
+                    if (result.completed) {
+                        cacheCall?.finish(CacheRequestOutcome.SUCCESS)
+                        close()
+                    }
                 } catch (e: Throwable) {
+                    cacheCall?.finish(CacheRequestOutcome.FAILED, e)
                     Log.e(TAG, "Failed to parse stream event: $data", e)
                     close(e)
                 }
@@ -278,6 +327,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 t: Throwable?,
                 response: Response?
             ) {
+                response?.let { cacheCall?.response(it) }
                 var exception = t
 
                 t?.printStackTrace()
@@ -286,6 +336,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 try {
                     if (t == null && response != null) {
                         val bodyStr = response.body.stringSafe()
+                        bodyStr?.let { cacheCall?.wireEvent(it, "error") }
                         if (!bodyStr.isNullOrEmpty()) {
                             val bodyElement = json.parseToJsonElement(bodyStr)
                             println(bodyElement)
@@ -304,14 +355,22 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                     e.printStackTrace()
                     exception = e
                 } finally {
-                    close(exception ?: Exception("Stream failed"))
+                    val failure = exception ?: Exception("Stream failed")
+                    cacheCall?.finish(CacheRequestOutcome.FAILED, failure)
+                    close(failure)
                 }
             }
 
             override fun onClosed(eventSource: EventSource) {
                 println("[onClosed] 连接已关闭")
-                sendChunks(decoder.onClosed())
-                close()
+                try {
+                    sendChunks(decoder.onClosed())
+                    cacheCall?.finish(CacheRequestOutcome.SUCCESS)
+                    close()
+                } catch (error: Exception) {
+                    cacheCall?.finish(CacheRequestOutcome.FAILED, error)
+                    close(error)
+                }
             }
         }
 
@@ -320,6 +379,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
         awaitClose {
             println("[awaitClose] 关闭eventSource")
+            cacheCall?.finish(CacheRequestOutcome.CANCELLED)
             eventSource.cancel()
         }
         // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界

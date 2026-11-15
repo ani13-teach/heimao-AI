@@ -1,6 +1,7 @@
 package me.rerere.ai.provider.providers.claude
 
 import android.util.Log
+import java.io.IOException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -164,7 +165,10 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
         }
     }
 
-    override fun onClosed(): List<StreamChunk> = finish()
+    override fun onClosed(): List<StreamChunk> {
+        if (!finished && finishReason == null) throw IOException("response stream ended before completion")
+        return finish()
+    }
 
     private fun finish(): List<StreamChunk> {
         if (finished) return emptyList()

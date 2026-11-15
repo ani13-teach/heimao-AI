@@ -114,7 +114,7 @@ class RikkaHubApp : Application() {
         DatabaseUtil.setCursorWindowSize(32 * 1024 * 1024)
 
         // install crash handler
-        CrashHandler.install(this)
+        CrashHandler.install(this, get<SettingsStore>())
 
         // Init QuickJS native library
         QuickJSLoader.init()

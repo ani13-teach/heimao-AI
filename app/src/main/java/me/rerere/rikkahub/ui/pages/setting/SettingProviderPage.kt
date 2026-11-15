@@ -8,6 +8,7 @@ import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.FileImport
 import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Search01
+import me.rerere.hugeicons.stroke.Link01
 import me.rerere.hugeicons.stroke.Sparkles
 import me.rerere.hugeicons.stroke.Cancel01
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -129,6 +130,9 @@ fun SettingProviderPage(vm: SettingVM = koinViewModel()) {
                                 providers = listOf(provider.copyProvider(Uuid.random())) + settings.providers
                             )
                         )
+                    }
+                    IconButton(onClick = { navController.navigate(Screen.SettingAggregateModels) }) {
+                        Icon(HugeIcons.Link01, contentDescription = "聚合模型")
                     }
                     ImportProviderButton {
                         vm.updateSettings(

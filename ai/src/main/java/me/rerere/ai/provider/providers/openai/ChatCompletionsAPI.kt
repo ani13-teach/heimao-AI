@@ -38,6 +38,8 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.withPromptCacheKey
+import me.rerere.ai.provider.CacheRequestOutcome
+import me.rerere.ai.provider.observe
 import me.rerere.ai.provider.PromptCacheApi
 import me.rerere.ai.provider.observePromptCacheRequest
 import me.rerere.ai.provider.withSessionAffinity
@@ -106,36 +108,44 @@ class ChatCompletionsAPI(
 
         Log.i(TAG, "generateText: ${json.encodeToString(requestBody)}")
 
-        val response = client.newCall(request).await()
-        if (!response.isSuccessful) {
-            throw HttpException("Failed to get response: ${response.code} ${response.body?.string()}", response.code)
+        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.CHAT_COMPLETIONS, params, streaming = false)
+        cacheCall.observe {
+            val response = client.newCall(request).await()
+            cacheCall?.response(response)
+            val bodyStr = response.body?.string() ?: ""
+            cacheCall?.wireEvent(bodyStr)
+            if (!response.isSuccessful) {
+                throw HttpException("Failed to get response: ${response.code} $bodyStr", response.code)
+            }
+
+            val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+
+            // 从 JsonObject 中提取必要的信息
+            val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
+            val model = bodyJson["model"]?.jsonPrimitive?.contentOrNull ?: ""
+            val choice = bodyJson["choices"]?.jsonArray?.get(0)?.jsonObject ?: error("choices is null")
+
+            val message = choice["message"]?.jsonObject ?: throw Exception("message is null")
+            val finishReason = choice["finish_reason"]
+                ?.jsonPrimitive
+                ?.content
+                ?: "unknown"
+            val usage = parseTokenUsage(
+                bodyJson["usage"] as? JsonObject,
+                model = bodyJson["model"]?.jsonPrimitive?.contentOrNull,
+            )
+
+            val parsedMessage = parseMessage(message)
+            cacheCall?.message(parsedMessage)
+            cacheCall?.usage(usage)
+            TextGenerationResult(
+                id = id,
+                model = model,
+                message = parsedMessage,
+                finishReason = finishReason,
+                usage = usage
+            )
         }
-
-        val bodyStr = response.body?.string() ?: ""
-        val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-
-        // 从 JsonObject 中提取必要的信息
-        val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
-        val model = bodyJson["model"]?.jsonPrimitive?.contentOrNull ?: ""
-        val choice = bodyJson["choices"]?.jsonArray?.get(0)?.jsonObject ?: error("choices is null")
-
-        val message = choice["message"]?.jsonObject ?: throw Exception("message is null")
-        val finishReason = choice["finish_reason"]
-            ?.jsonPrimitive
-            ?.content
-            ?: "unknown"
-        val usage = parseTokenUsage(
-            bodyJson["usage"] as? JsonObject,
-            model = bodyJson["model"]?.jsonPrimitive?.contentOrNull,
-        )
-
-        TextGenerationResult(
-            id = id,
-            model = model,
-            message = parseMessage(message),
-            finishReason = finishReason,
-            usage = usage
-        )
     }
 
     override suspend fun streamText(
@@ -167,7 +177,10 @@ class ChatCompletionsAPI(
 
         val decoder = ChatCompletionsStreamDecoder()
 
+        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.CHAT_COMPLETIONS, params, streaming = true)
+
         fun sendChunks(chunks: Iterable<StreamChunk>) {
+            cacheCall?.chunks(chunks)
             chunks.forEach { chunk ->
                 trySend(chunk).onFailure { e ->
                     Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
@@ -176,6 +189,10 @@ class ChatCompletionsAPI(
         }
 
         val listener = object : EventSourceListener() {
+            override fun onOpen(eventSource: EventSource, response: Response) {
+                cacheCall?.response(response)
+            }
+
             override fun onEvent(
                 eventSource: EventSource,
                 id: String?,
@@ -183,22 +200,29 @@ class ChatCompletionsAPI(
                 data: String
             ) {
                 Log.d(TAG, "onEvent: $data")
+                cacheCall?.wireEvent(data, type, id)
                 try {
                     val result = decoder.accept(SseEvent(id = id, event = type, data = data))
                     sendChunks(result.chunks)
-                    if (result.completed) close()
+                    if (result.completed) {
+                        cacheCall?.finish(CacheRequestOutcome.SUCCESS)
+                        close()
+                    }
                 } catch (e: Throwable) {
+                    cacheCall?.finish(CacheRequestOutcome.FAILED, e)
                     close(e)
                 }
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                response?.let { cacheCall?.response(it) }
                 var exception = t
 
                 t?.printStackTrace()
                 println("[onFailure] 发生错误: ${t?.javaClass?.name} ${t?.message} / $response")
 
                 val bodyRaw = response?.body?.stringSafe()
+                bodyRaw?.let { cacheCall?.wireEvent(it, "error") }
                 try {
                     if (!bodyRaw.isNullOrBlank()) {
                         val bodyElement = Json.parseToJsonElement(bodyRaw)
@@ -219,13 +243,21 @@ class ChatCompletionsAPI(
                 } finally {
                     // 错误体拿不到（空响应）时也得报错：拿 null 关流会变成空回复，
                     // 上层看不到任何异常，界面上既不显示回答也不显示报错。
-                    close(exception ?: httpResponseFailure(response, bodyRaw))
+                    val failure = exception ?: httpResponseFailure(response, bodyRaw)
+                    cacheCall?.finish(CacheRequestOutcome.FAILED, failure)
+                    close(failure)
                 }
             }
 
             override fun onClosed(eventSource: EventSource) {
-                sendChunks(decoder.onClosed())
-                close()
+                try {
+                    sendChunks(decoder.onClosed())
+                    cacheCall?.finish(CacheRequestOutcome.SUCCESS)
+                    close()
+                } catch (error: Exception) {
+                    cacheCall?.finish(CacheRequestOutcome.FAILED, error)
+                    close(error)
+                }
             }
         }
 
@@ -233,6 +265,7 @@ class ChatCompletionsAPI(
 
         awaitClose {
             println("[awaitClose] 关闭eventSource ")
+            cacheCall?.finish(CacheRequestOutcome.CANCELLED)
             eventSource.cancel()
         }
         // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界

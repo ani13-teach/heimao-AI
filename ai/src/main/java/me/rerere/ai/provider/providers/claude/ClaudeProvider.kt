@@ -36,6 +36,8 @@ import me.rerere.ai.core.merge
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.inPromptOrder
 import me.rerere.ai.provider.CacheBoundary
+import me.rerere.ai.provider.CacheRequestOutcome
+import me.rerere.ai.provider.observe
 import me.rerere.ai.provider.PromptCacheApi
 import me.rerere.ai.provider.observePromptCacheRequest
 import me.rerere.ai.provider.withSessionAffinity
@@ -47,6 +49,7 @@ import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.LogicalPrompt
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.provider.isInterruptedReasoning
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
@@ -248,6 +251,7 @@ private fun TokenUsage?.sum(other: TokenUsage?): TokenUsage? {
         cacheReadTokens = cacheReadTokens + other.cacheReadTokens,
         cacheWriteTokens = cacheWriteTokens + other.cacheWriteTokens,
         cacheUsageReported = me.rerere.ai.core.mergeCacheUsageReported(cacheUsageReported, other.cacheUsageReported),
+        cacheReadReported = me.rerere.ai.core.mergeCacheUsageReported(cacheReadReported, other.cacheReadReported),
         provider = other.provider ?: provider,
         model = other.model ?: model,
     )
@@ -321,28 +325,36 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
         Log.i(TAG, "generateText: ${json.encodeToString(requestBody)}")
 
-        val response = client.newCall(request).await()
-        if (!response.isSuccessful) {
-            throw HttpException("Failed to get response: ${response.code} ${response.body?.string()}", response.code)
+        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.CLAUDE, params, streaming = false)
+        return cacheCall.observe {
+            val response = client.newCall(request).await()
+            cacheCall?.response(response)
+            val bodyStr = response.body?.string() ?: ""
+            cacheCall?.wireEvent(bodyStr)
+            if (!response.isSuccessful) {
+                throw HttpException("Failed to get response: ${response.code} $bodyStr", response.code)
+            }
+
+            val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+
+            // 从 JsonObject 中提取必要的信息
+            val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
+            val model = bodyJson["model"]?.jsonPrimitive?.contentOrNull ?: ""
+            val content = bodyJson["content"]?.jsonArray ?: JsonArray(emptyList())
+            val stopReason = bodyJson["stop_reason"]?.jsonPrimitive?.contentOrNull ?: "unknown"
+            val usage = parseTokenUsage(bodyJson)
+
+            val parsedMessage = parseMessage(content)
+            cacheCall?.message(parsedMessage)
+            cacheCall?.usage(usage)
+            TextGenerationResult(
+                id = id,
+                model = model,
+                message = parsedMessage,
+                finishReason = stopReason,
+                usage = usage
+            )
         }
-
-        val bodyStr = response.body?.string() ?: ""
-        val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-
-        // 从 JsonObject 中提取必要的信息
-        val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
-        val model = bodyJson["model"]?.jsonPrimitive?.contentOrNull ?: ""
-        val content = bodyJson["content"]?.jsonArray ?: JsonArray(emptyList())
-        val stopReason = bodyJson["stop_reason"]?.jsonPrimitive?.contentOrNull ?: "unknown"
-        val usage = parseTokenUsage(bodyJson)
-
-        return TextGenerationResult(
-            id = id,
-            model = model,
-            message = parseMessage(content),
-            finishReason = stopReason,
-            usage = usage
-        )
     }
 
     override suspend fun streamText(
@@ -378,7 +390,10 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
         val decoder = ClaudeStreamDecoder()
 
+        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.CLAUDE, params, streaming = true)
+
         fun sendChunks(chunks: Iterable<StreamChunk>) {
+            cacheCall?.chunks(chunks)
             chunks.forEach { chunk ->
                 trySend(chunk).onFailure { e ->
                     Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
@@ -387,6 +402,10 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         }
 
         val listener = object : EventSourceListener() {
+            override fun onOpen(eventSource: EventSource, response: Response) {
+                cacheCall?.response(response)
+            }
+
             override fun onEvent(
                 eventSource: EventSource,
                 id: String?,
@@ -394,22 +413,29 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 data: String
             ) {
                 Log.d(TAG, "onEvent: type=$type, data=$data")
+                cacheCall?.wireEvent(data, type, id)
                 try {
                     val result = decoder.accept(SseEvent(id = id, event = type, data = data))
                     sendChunks(result.chunks)
-                    if (result.completed) close()
+                    if (result.completed) {
+                        cacheCall?.finish(CacheRequestOutcome.SUCCESS)
+                        close()
+                    }
                 } catch (e: Throwable) {
+                    cacheCall?.finish(CacheRequestOutcome.FAILED, e)
                     close(e)
                 }
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                response?.let { cacheCall?.response(it) }
                 var exception = t
 
                 t?.printStackTrace()
                 Log.e(TAG, "onFailure: ${t?.javaClass?.name} ${t?.message} / $response")
 
                 val bodyRaw = response?.body?.stringSafe()
+                bodyRaw?.let { cacheCall?.wireEvent(it, "error") }
                 try {
                     if (!bodyRaw.isNullOrBlank()) {
                         val bodyElement = Json.parseToJsonElement(bodyRaw)
@@ -422,13 +448,21 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 } finally {
                     // 错误体不是 JSON（例如网关的 HTML 错误页）时也得报错，
                     // 拿 null 关流会变成空回复，上层看不到任何异常。
-                    close(exception ?: httpResponseFailure(response, bodyRaw))
+                    val failure = exception ?: httpResponseFailure(response, bodyRaw)
+                    cacheCall?.finish(CacheRequestOutcome.FAILED, failure)
+                    close(failure)
                 }
             }
 
             override fun onClosed(eventSource: EventSource) {
-                sendChunks(decoder.onClosed())
-                close()
+                try {
+                    sendChunks(decoder.onClosed())
+                    cacheCall?.finish(CacheRequestOutcome.SUCCESS)
+                    close()
+                } catch (error: Exception) {
+                    cacheCall?.finish(CacheRequestOutcome.FAILED, error)
+                    close(error)
+                }
             }
         }
 
@@ -437,6 +471,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
         awaitClose {
             Log.d(TAG, "Closing eventSource")
+            cacheCall?.finish(CacheRequestOutcome.CANCELLED)
             eventSource.cancel()
         }
         // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
@@ -520,6 +555,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         val toolDefinitions = buildToolDefinitions(params)
         val layout = ClaudeRequestLayout(
             history = renderedMessages.locationsFor(ClaudePromptRegion.HISTORY),
+            current = renderedMessages.locationsFor(ClaudePromptRegion.CURRENT),
             transient = renderedMessages.locationsFor(ClaudePromptRegion.TRANSIENT),
             memory = renderedMessages.locationsFor(ClaudePromptRegion.MEMORY),
             memoryDelta = renderedMessages.locationsFor(ClaudePromptRegion.MEMORY_DELTA),
@@ -606,12 +642,25 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             promptCacheTtl = providerSetting.promptCacheTtl,
         )
         request = historyResult.request
+        // A top-level cache_control reserves the fourth slot and manages the moving tail itself.
+        val currentResult = if (request["cache_control"] is JsonObject) {
+            ClaudeCacheBoundaryResult(request, applied = false)
+        } else {
+            applyCacheBoundary(
+                request = request,
+                boundary = CacheBoundary.CURRENT_END,
+                layout = layout,
+                promptCacheTtl = providerSetting.promptCacheTtl,
+            )
+        }
+        request = currentResult.request
         return request.observePromptCacheRequest(
             params, PromptCacheApi.CLAUDE,
             appliedBoundaries = buildList {
                 if (systemResult.applied) add(CacheBoundary.SYSTEM_END)
                 if (memoryResult.applied) add(CacheBoundary.MEMORY_END)
                 if (historyResult.applied) add(CacheBoundary.HISTORY_END)
+                if (currentResult.applied) add(CacheBoundary.CURRENT_END)
             },
             logicalPrompt = prompt,
         )
@@ -688,6 +737,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
         val layout = ClaudeRequestLayout(
             history = rendered.locationsFor(ClaudePromptRegion.HISTORY),
+            current = rendered.locationsFor(ClaudePromptRegion.CURRENT),
             transient = rendered.locationsFor(ClaudePromptRegion.TRANSIENT),
             memory = rendered.locationsFor(ClaudePromptRegion.MEMORY),
             memoryDelta = rendered.locationsFor(ClaudePromptRegion.MEMORY_DELTA),
@@ -697,9 +747,15 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             tools = emptyList(),
         )
         val request = buildJsonObject { put("messages", JsonArray(rendered.map { it.body })) }
-        return applyCacheBoundary(
+        val historyResult = applyCacheBoundary(
             request = request,
             boundary = CacheBoundary.HISTORY_END,
+            layout = layout,
+            promptCacheTtl = promptCacheTtl,
+        )
+        return applyCacheBoundary(
+            request = historyResult.request,
+            boundary = CacheBoundary.CURRENT_END,
             layout = layout,
             promptCacheTtl = promptCacheTtl,
         ).request["messages"]?.jsonArray ?: JsonArray(emptyList())
@@ -739,6 +795,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
     private data class ClaudeRequestLayout(
         val history: List<ClaudeCacheLocation>,
+        val current: List<ClaudeCacheLocation>,
         val transient: List<ClaudeCacheLocation>,
         val memory: List<ClaudeCacheLocation>,
         val memoryDelta: List<ClaudeCacheLocation>,
@@ -776,6 +833,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             }
 
             CacheBoundary.HISTORY_END -> layout.history.asReversed()
+            CacheBoundary.CURRENT_END -> layout.current.asReversed()
         }
 
         for (candidate in candidates) {
@@ -1068,7 +1126,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             }
         }
 
-        is UIMessagePart.Reasoning -> buildJsonObject {
+        is UIMessagePart.Reasoning -> if (isInterruptedReasoning()) null else buildJsonObject {
             put("type", "thinking")
             put("thinking", reasoning)
             metadataAs<ClaudeReasoningMetadata>()?.signature?.let { put("signature", it) }

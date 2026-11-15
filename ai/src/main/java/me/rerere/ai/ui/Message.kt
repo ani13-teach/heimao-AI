@@ -30,6 +30,10 @@ data class UIMessage(
         .toLocalDateTime(TimeZone.currentSystemDefault()),
     val finishedAt: LocalDateTime? = null,
     val modelId: Uuid? = null,
+    val aggregateModelId: Uuid? = null,
+    val aggregateNextModelId: Uuid? = null,
+    /** Selected primary for a completed routed response; stored locally with the message. */
+    val chatRoutePrimaryModelId: Uuid? = null,
     val usage: TokenUsage? = null,
     val translation: String? = null,
     // 自动压缩只替换请求上下文，不删除历史；摘要随原消息的 JSON 持久化。

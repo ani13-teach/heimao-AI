@@ -102,7 +102,7 @@
 
 先在总目录使用 PowerShell 执行 `./tools/check-environment.ps1`。脚本与 `environment/local.properties.template` 含旧机器的路径候选值，应核对本机环境，不直接照搬。维护指南推荐本机 JDK 21；应用 JVM target 为 17，两者不同。
 
-构建要求以这些文件为准：`project/gradle/wrapper/gradle-wrapper.properties`、`project/gradle/libs.versions.toml`、`project/app/build.gradle.kts`、`project/workspace/build.gradle.kts`。Chaquopy 17.1.0 / Python 3.13 要求构建机 `python` 同主次版本；固定 numpy 1.26.2、pandas 2.1.3、matplotlib 3.8.4、openpyxl 3.1.5。使用仓库 Gradle Wrapper，不用全局 Gradle 替代；不要因依赖下载失败擅自更换仓库来源。
+构建要求以这些文件为准：`project/gradle/wrapper/gradle-wrapper.properties`、`project/gradle/libs.versions.toml`、`project/app/build.gradle.kts`、`project/workspace/build.gradle.kts`。Chaquopy 17.1.0 的 Python 完整版本由 `.python-version` 固定为 3.13.16，构建机必须完全一致；通过 `local.properties` 的 `python.executable` 或 `-PbuildPython` 指定。`app/requirements.txt` 固定全部 Python 依赖。默认只打包 ARM64；x86_64 验证使用 `-PtargetAbis=x86_64`。使用仓库 Gradle Wrapper，不用全局 Gradle 替代；不要因依赖下载失败擅自更换仓库来源。
 
 以下命令均从 `project/` 执行，按修改范围选择，不要求每次全部运行。Git Bash/Linux 使用 `./gradlew`；PowerShell 改用 `.\gradlew.bat`。
 

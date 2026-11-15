@@ -55,7 +55,7 @@ class PromptCacheRequestTest {
     }
 
     @Test
-    fun `both adapters honor automatic model and custom cache key policies`() {
+    fun `both adapters honor default enabled automatic disabled model and custom cache key policies`() {
         val messages = listOf(UIMessage.user("hello"))
         val key = conversationPromptCacheKey("assistant", "conversation")
         val params = TextGenerationParams(model = Model(modelId = "gpt-test"), promptCacheKey = key)
@@ -65,9 +65,15 @@ class PromptCacheRequestTest {
             responses.buildRequestBody(provider, messages, p, true),
         )
         bodies(ProviderSetting.OpenAI(), params).forEach { assertEquals(key, it["prompt_cache_key"]?.jsonPrimitive?.content) }
-        bodies(proxy, params).forEach { assertFalse(it.containsKey("prompt_cache_key")) }
-        bodies(proxy.copy(promptCacheKeyMode = PromptCacheKeyMode.ENABLED), params).forEach {
+        bodies(proxy, params).forEach { assertEquals(key, it["prompt_cache_key"]?.jsonPrimitive?.content) }
+        bodies(proxy.copy(promptCacheKeyMode = PromptCacheKeyMode.AUTO), params).forEach {
+            assertFalse(it.containsKey("prompt_cache_key"))
+        }
+        bodies(ProviderSetting.OpenAI(promptCacheKeyMode = PromptCacheKeyMode.AUTO), params).forEach {
             assertEquals(key, it["prompt_cache_key"]?.jsonPrimitive?.content)
+        }
+        bodies(proxy.copy(promptCacheKeyMode = PromptCacheKeyMode.DISABLED), params).forEach {
+            assertFalse(it.containsKey("prompt_cache_key"))
         }
         bodies(ProviderSetting.OpenAI(), params.copy(model = params.model.copy(promptCacheKeyEnabled = false))).forEach {
             assertFalse(it.containsKey("prompt_cache_key"))
@@ -84,6 +90,7 @@ class PromptCacheRequestTest {
             history = listOf(UIMessage.user("history")),
             transientContext = listOf(UIMessage.user("retrieval")),
             memory = listOf(UIMessage.system("memory")),
+            memoryDelta = listOf(UIMessage.user("memory patch")),
             claudeMemoryCacheBlocks = listOf(ClaudeMemoryCacheBlock("claude base")),
             claudeMemoryDelta = listOf(UIMessage.user("claude patch")),
             latestUser = UIMessage.user("latest"),
@@ -107,14 +114,14 @@ class PromptCacheRequestTest {
         val chatText = chatBody["messages"]!!.jsonArray.mapNotNull { message ->
             message.jsonObject["content"]?.jsonPrimitive?.content
         }
-        assertEquals(listOf("system", "memory", "history", "retrieval", "latest"), chatText)
+        assertEquals(listOf("system", "memory", "history", "retrieval", "memory patch", "latest"), chatText)
 
         val responseText = responseBody["input"]!!.jsonArray.mapNotNull { item ->
             val content = item.jsonObject["content"] ?: return@mapNotNull null
             (content as? JsonPrimitive)?.contentOrNull ?: content.jsonArray.firstOrNull()
                 ?.jsonObject?.get("text")?.jsonPrimitive?.content
         }
-        assertEquals(listOf("memory", "history", "retrieval", "latest"), responseText)
+        assertEquals(listOf("memory", "history", "retrieval", "memory patch", "latest"), responseText)
         assertEquals("system", responseBody["instructions"]?.jsonPrimitive?.content)
     }
 }

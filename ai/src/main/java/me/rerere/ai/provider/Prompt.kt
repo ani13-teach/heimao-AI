@@ -12,6 +12,7 @@ enum class CacheBoundary {
     SYSTEM_END,
     MEMORY_END,
     HISTORY_END,
+    CURRENT_END,
 }
 
 /** A Claude-only top-level system text block used for append-only memory caching. */

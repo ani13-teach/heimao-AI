@@ -1,14 +1,12 @@
 package me.rerere.rikkahub.data.workspace
 
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import java.util.concurrent.ConcurrentHashMap
 
 class WorkspaceAccessRevokedException(message: String) : IllegalStateException(message)
 
-/** Serializes capability use and revocation for each assistant. */
+/** Workspace reads share access; mutations and capability revocation remain exclusive. */
 class AssistantWorkspaceAccessGate internal constructor(
     private val readConversationOwner: suspend (String) -> String?,
     private val readAssistantBinding: suspend (String) -> String?,
@@ -23,7 +21,7 @@ class AssistantWorkspaceAccessGate internal constructor(
         },
     )
 
-    private val gates = ConcurrentHashMap<String, Mutex>()
+    private val gates = ConcurrentHashMap<String, WorkspaceReadWriteLock>()
 
     suspend fun <T> withWorkspaceAccess(
         assistantId: String,
@@ -31,6 +29,21 @@ class AssistantWorkspaceAccessGate internal constructor(
         workspaceId: String,
         block: suspend () -> T,
     ): T = gate(assistantId).withLock {
+        requireAccess(assistantId, conversationId, workspaceId)
+        block()
+    }
+
+    suspend fun <T> withWorkspaceReadAccess(
+        assistantId: String,
+        conversationId: String,
+        workspaceId: String,
+        block: suspend () -> T,
+    ): T = gate(assistantId).withReadLock {
+        requireAccess(assistantId, conversationId, workspaceId)
+        block()
+    }
+
+    private suspend fun requireAccess(assistantId: String, conversationId: String, workspaceId: String) {
         val owner = readConversationOwner(conversationId)
         if (owner != assistantId) {
             throw WorkspaceAccessRevokedException("Conversation workspace owner changed")
@@ -39,7 +52,6 @@ class AssistantWorkspaceAccessGate internal constructor(
         if (binding != workspaceId) {
             throw WorkspaceAccessRevokedException("Assistant workspace binding changed")
         }
-        block()
     }
 
     suspend fun <T> withAssistantMutation(assistantId: String, block: suspend () -> T): T =
@@ -55,7 +67,8 @@ class AssistantWorkspaceAccessGate internal constructor(
         return acquire(0)
     }
 
-    private fun gate(assistantId: String): Mutex = gates.computeIfAbsent(assistantId) { Mutex() }
+    private fun gate(assistantId: String): WorkspaceReadWriteLock =
+        gates.computeIfAbsent(assistantId) { WorkspaceReadWriteLock() }
 }
 
 /** Keeps the data layer independent from ChatService while allowing capability revocation. */

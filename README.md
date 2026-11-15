@@ -12,16 +12,18 @@ An independently maintained Android fork of [RikkaHub](https://github.com/rikkah
 
 ## Features
 
-- OpenAI-, Google- and Anthropic-type providers; configurable models, endpoints, headers and request bodies.
+- OpenAI-, Google- and Anthropic-type providers; configurable models, endpoints, headers and request bodies. Gemini accepts base addresses with or without `/v1beta`.
 - Streaming chat, message branches, multimodal attachments and rich Markdown rendering.
 - Configurable assistants, prompt templates, Mode Injection, MCP and web search.
+- Built-in search and Tavily MCP send titles, URLs and complete provider-returned text to the model, with direct page reading and original tool responses retained in conversation history.
 - Memory and layered memory, assistant-scoped history tools, permanent conversation numbers and multi-conversation summaries.
 - PRoot workspaces, manual terminals, shared/private Linux environments and approved public apt plans.
 - Portable workspace backup/restore, runtime logs, background generation and message queues.
+- Runtime reasoning diagnostics in Everything mode: effective request parameters, wire response events, reasoning usage, decoded text lengths and display results, correlated by request and generation step. Exports include the app version and retained cache and reasoning records. Each request retains up to 262144 response characters and 2048 events, marks truncation, and continues collecting terminal metadata. Response text is included; credentials, signatures and image data are redacted.
 
 Removed features include the local Web server/Web UI, ASR/TTS, quick messages, SillyTavern character-card import, Lorebook, and old update/sponsor/about entries. In-app WebView previews and ordinary file imports/exports remain available.
 
-Automatic context compression summarizes older completed user turns into separate, persistent blocks without deleting chat records or rewriting existing summaries. The current turn and the most recent completed turn stay in full. The trigger and target lengths are configured in model settings; defaults are 100,000 and 10,000 estimated tokens. Set the trigger to 0 to stop creating new blocks; existing blocks still apply. Models with tool support can search summaries or saved originals using `context_search` and read individual blocks in pages using `context_read`. These tools stay within the current conversation and selected branch; reading originals does not undo compression. Binary attachments and hidden reasoning are excluded. Context blocks are included in database backups; editing sources, switching branches, or moving a conversation to another assistant invalidates affected blocks.
+Automatic context compression summarizes older completed user turns into separate, persistent blocks without deleting chat records or rewriting existing summaries. The current turn and the most recent completed turn stay in full. The trigger and target lengths are configured in model settings; defaults are 100,000 and 10,000 estimated tokens. Set the trigger to 0 to disable compression completely and send original history instead of saved summaries. Context blocks are included in database backups; editing sources, switching branches, or moving a conversation to another assistant invalidates affected blocks.
 
 ## Download and setup
 

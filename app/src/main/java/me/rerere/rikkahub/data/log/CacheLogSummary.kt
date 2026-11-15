@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.data.log
 
+import kotlinx.serialization.Serializable
+
 /** Aggregates only reported cache samples; absent counters never become measured misses. */
+@Serializable
 data class CacheLogSummary(
     val sessionKey: String?,
     val providerId: String,
@@ -22,7 +25,7 @@ fun summarizeCacheLogs(entries: List<ChatLogEntry>): List<CacheLogSummary> = ent
     .filterIsInstance<ChatLogEntry.RequestUsage>()
     .groupBy { Triple(it.sessionKey, it.providerId, it.modelId) }
     .map { (identity, requests) ->
-        val samples = requests.filter { it.usageReported == true && it.cacheUsageReported == true }
+        val samples = requests.filter { it.usageReported == true && it.cacheUsageReported == true && it.cacheReadReported != false }
         CacheLogSummary(
             sessionKey = identity.first,
             providerId = identity.second,

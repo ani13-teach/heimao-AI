@@ -37,6 +37,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.rikkahub.data.ai.MAX_MODEL_FALLBACKS
+import me.rerere.rikkahub.data.ai.chatRouteCompatible
 import me.rerere.rikkahub.ui.theme.CustomColors
 import kotlin.uuid.Uuid
 
@@ -56,6 +57,7 @@ fun ModelChainSettingItem(
     inheritedFallbackIds: List<Uuid> = emptyList(),
     inheritFallbacks: Boolean = false,
     singleModel: Boolean = false,
+    chatRouteFallbacks: Map<Uuid, List<Uuid>>? = null,
 ) {
     var editing by remember { mutableStateOf(false) }
     val primaryText = chainPrimaryLabel(
@@ -100,6 +102,7 @@ fun ModelChainSettingItem(
             inheritedFallbackIds = inheritedFallbackIds,
             inheritFallbacks = inheritFallbacks,
             singleModel = singleModel,
+            chatRouteFallbacks = chatRouteFallbacks,
             onDismiss = { editing = false },
             onSave = { primary, fallbacks ->
                 onSave(primary, fallbacks)
@@ -144,6 +147,7 @@ private fun ModelChainEditor(
     inheritedFallbackIds: List<Uuid>,
     inheritFallbacks: Boolean,
     singleModel: Boolean,
+    chatRouteFallbacks: Map<Uuid, List<Uuid>>?,
     onDismiss: () -> Unit,
     onSave: (Uuid?, List<Uuid>) -> Unit,
 ) {
@@ -159,6 +163,10 @@ private fun ModelChainEditor(
     val candidateIds = candidates.map { it.second.id }.toSet()
     val usingDefault = defaultModelLabel != null && primary == defaultModelId
     val effectivePrimary = if (usingDefault) inheritedModelId else primary
+    val routePrimary = candidates.firstOrNull { it.second.id == effectivePrimary }?.second
+    val fallbackCandidateIds = candidates.filter { (_, model) ->
+        chatRouteFallbacks == null || routePrimary?.let { chatRouteCompatible(it, model, providers) } == true
+    }.map { it.second.id }.toSet()
     val inheriting = inheritFallbacks && usingDefault && fallbacks.isEmpty()
     val displayedFallbacks = if (inheriting) inheritedFallbackIds else fallbacks
     fun updateFallbacks(next: List<Uuid>) {
@@ -181,7 +189,7 @@ private fun ModelChainEditor(
     }
     val fallbackError = when {
         fallbacks.size > MAX_MODEL_FALLBACKS -> "最多保存 $MAX_MODEL_FALLBACKS 个备用模型，请删除多出的 ${fallbacks.size - MAX_MODEL_FALLBACKS} 个。"
-        fallbacks.any { it !in candidateIds } -> "备用列表有不可用模型，请替换或删除后保存。"
+        fallbacks.any { it !in fallbackCandidateIds } -> "备用列表有不可用或不兼容的模型，请替换或删除后保存。"
         fallbacks.distinct().size != fallbacks.size || fallbacks.any { it == effectivePrimary } -> "备用列表有重复模型，请删除重复项后保存。"
         else -> null
     }
@@ -209,7 +217,7 @@ private fun ModelChainEditor(
                     displayedFallbacks.filterIndexed { index, _ -> index != selecting }.toSet() + listOfNotNull(effectivePrimary)
                 }
                 val filtered = candidates.filter { (provider, model) ->
-                    model.id !in excluded &&
+                    model.id !in excluded && (selecting < 0 || model.id in fallbackCandidateIds) &&
                         !(selecting < 0 && defaultModelLabel != null && model.id == defaultModelId) &&
                         "${provider.name} ${model.modelId} ${model.displayName}".contains(search.trim(), ignoreCase = true)
                 }
@@ -235,7 +243,8 @@ private fun ModelChainEditor(
                             onClick = {
                                 if (selecting < 0) {
                                     primary = model.id
-                                    fallbacks = fallbacks.filterNot { it == model.id }
+                                    fallbacks = chatRouteFallbacks?.get(model.id) ?:
+                                        if (chatRouteFallbacks != null) emptyList() else fallbacks.filterNot { it == model.id }
                                     notice = null
                                 } else {
                                     updateFallbacks(displayedFallbacks.toMutableList().apply {
@@ -263,7 +272,8 @@ private fun ModelChainEditor(
                     if (!singleModel) {
                         Text("备用模型（${displayedFallbacks.size} / $MAX_MODEL_FALLBACKS）", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "主模型失败后按编号依次尝试，可跨供应商；每个模型使用各自的自动重试次数。最多 1 个主模型和 $MAX_MODEL_FALLBACKS 个备用模型。",
+                            if (chatRouteFallbacks != null) "选择同 model id、相同接口和能力的备用供应商。成功后优先沿用该线路，失败后从它的下一条继续，所有线路共用尝试上限。"
+                            else "主模型失败后按编号依次尝试，可跨供应商；每个模型使用各自的自动重试次数。最多 1 个主模型和 $MAX_MODEL_FALLBACKS 个备用模型。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         if (inheriting) {
@@ -279,7 +289,7 @@ private fun ModelChainEditor(
                                         onClick = { selection = index; search = "" },
                                     )
                                     val issue = when {
-                                        id !in candidateIds -> "模型不可用，不会参与执行"
+                                        id !in fallbackCandidateIds -> "模型不可用或不兼容，不会参与执行"
                                         id == effectivePrimary || displayedFallbacks.take(index).contains(id) -> "重复模型，不会重复执行"
                                         index >= MAX_MODEL_FALLBACKS -> "旧备用超出 $MAX_MODEL_FALLBACKS 个上限，请删除多余项后保存"
                                         else -> null
@@ -316,7 +326,7 @@ private fun ModelChainEditor(
                         if (displayedFallbacks.size >= MAX_MODEL_FALLBACKS) {
                             Text("已达到 $MAX_MODEL_FALLBACKS 个备用上限；可以替换、删除或调整顺序。", style = MaterialTheme.typography.bodySmall)
                         }
-                        Text("实际尝试顺序", style = MaterialTheme.typography.titleSmall)
+                        Text(if (chatRouteFallbacks != null) "配置顺序" else "实际尝试顺序", style = MaterialTheme.typography.titleSmall)
                         if (usingDefault && !inheritFallbacks) {
                             Text("主模型随当前聊天确定；与当前聊天模型重复的备用会在执行时跳过。", style = MaterialTheme.typography.bodySmall)
                         }

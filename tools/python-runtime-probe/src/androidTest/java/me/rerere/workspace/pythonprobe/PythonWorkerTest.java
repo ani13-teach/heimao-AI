@@ -87,6 +87,11 @@ public final class PythonWorkerTest {
             Bundle result = client.receive(180);
             assertEquals(previousPid, result.getInt("pid"));
             org.json.JSONObject report = new org.json.JSONObject(result.getString("result"));
+            assertEquals(BuildConfig.PYTHON_VERSION, report.getString("python"));
+            assertEquals("1.26.2", report.getString("numpy"));
+            assertEquals("2.1.3", report.getString("pandas"));
+            assertEquals("3.8.4", report.getString("matplotlib"));
+            assertEquals("3.1.5", report.getString("openpyxl"));
             assertEquals(111, report.getInt("matrix_result"));
             assertEquals(12, report.getInt("sum"));
             for (String packageName : new String[]{"numpy", "pandas", "matplotlib", "openpyxl"}) {

@@ -65,7 +65,7 @@ sealed class ProviderSetting {
         var chatCompletionsPath: String = "/chat/completions",
         var useResponseApi: Boolean = false,
         var includeHistoryReasoning: Boolean = true,
-        var promptCacheKeyMode: PromptCacheKeyMode = PromptCacheKeyMode.AUTO,
+        var promptCacheKeyMode: PromptCacheKeyMode = PromptCacheKeyMode.ENABLED,
         var sessionAffinity: SessionAffinityMode = SessionAffinityMode.OFF,
     ) : ProviderSetting() {
         override fun addModel(model: Model): ProviderSetting {

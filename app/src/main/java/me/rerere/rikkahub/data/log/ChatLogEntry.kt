@@ -3,31 +3,47 @@ package me.rerere.rikkahub.data.log
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import me.rerere.ai.provider.PromptCacheDiagnostic
+import me.rerere.ai.provider.CacheRequestRecord
 
-/**
- * 日志等级。既是开关也是等级：`OFF` 就是关。
- */
+/** 兼容旧版设置和备份中的日志等级。 */
 @Serializable
 enum class ChatLogLevel {
     OFF,
     ERRORS_ONLY,
     ALL;
 
-    fun allows(entry: ChatLogEntry): Boolean = when (this) {
-        OFF -> false
-        ERRORS_ONLY -> entry.isError
-        ALL -> true
-    }
+    val categories: Set<ChatLogCategory>
+        get() = when (this) {
+            OFF -> emptySet()
+            ERRORS_ONLY -> setOf(ChatLogCategory.ERROR)
+            ALL -> ChatLogCategory.entries.toSet()
+        }
+
+    fun allows(entry: ChatLogEntry): Boolean = categories.allows(entry)
 }
 
-/**
- * 一条日志。刻意不存消息正文和工具参数原文，只存结构化字段。
- */
+@Serializable
+enum class ChatLogCategory {
+    ERROR,
+    CACHE,
+    REASONING,
+}
+
+val ChatLogEntry.category: ChatLogCategory
+    get() = when (this) {
+        is ChatLogEntry.ToolFailure, is ChatLogEntry.MemoryFailure, is ChatLogEntry.Crash -> ChatLogCategory.ERROR
+        is ChatLogEntry.RequestUsage, is ChatLogEntry.CacheRequest -> ChatLogCategory.CACHE
+        is ChatLogEntry.ReasoningRequest, is ChatLogEntry.ReasoningResult -> ChatLogCategory.REASONING
+    }
+
+fun Set<ChatLogCategory>.allows(entry: ChatLogEntry): Boolean = entry.category in this
+
+/** 运行日志中的请求诊断、用量和故障记录。 */
 @Serializable
 sealed interface ChatLogEntry {
     val timestamp: Long
 
-    /** 错误类日志在「只记错误」等级下也会被记录。 */
+    /** 工具失败、记忆失败和崩溃归为错误日志。 */
     val isError: Boolean get() = this is ToolFailure || this is MemoryFailure || this is Crash
 
     /**
@@ -51,13 +67,55 @@ sealed interface ChatLogEntry {
         val usageReported: Boolean? = null,
         val cacheUsageReported: Boolean? = null,
         val cacheDiagnostic: PromptCacheDiagnostic? = null,
+        val stepId: String? = null,
+        val cacheReadReported: Boolean? = null,
     ) : ChatLogEntry {
         /** 缓存命中率 = 缓存读 ÷ 输入 token。没有输入时无意义，返回 null。 */
         val cacheHitRate: Double?
-            get() = if (usageReported != false && cacheUsageReported != false && promptTokens > 0) {
+            get() = if (usageReported != false && cacheUsageReported != false && cacheReadReported != false && promptTokens > 0) {
                 cacheReadTokens.toDouble() / promptTokens
             } else null
     }
+
+    @Serializable
+    @SerialName("cache_request")
+    data class CacheRequest(
+        override val timestamp: Long,
+        val sessionKey: String?,
+        val providerId: String,
+        val providerName: String,
+        val modelId: String,
+        val request: CacheRequestRecord,
+    ) : ChatLogEntry
+
+    @Serializable
+    @SerialName("reasoning_request")
+    data class ReasoningRequest(
+        override val timestamp: Long,
+        val sessionKey: String?,
+        val providerId: String,
+        val providerName: String,
+        val modelId: String,
+        val request: CacheRequestRecord,
+        val versionName: String? = null,
+        val versionCode: Int? = null,
+    ) : ChatLogEntry
+
+    @Serializable
+    @SerialName("reasoning_result")
+    data class ReasoningResult(
+        override val timestamp: Long,
+        val sessionKey: String?,
+        val providerId: String,
+        val providerName: String,
+        val modelId: String,
+        val stepId: String,
+        val reasoningParts: Int,
+        val reasoningChars: Long,
+        val textChars: Long,
+        val baselineReasoningChars: Long = 0,
+        val baselineTextChars: Long = 0,
+    ) : ChatLogEntry
 
     /** 一次工具调用失败。只记失败，成功不记。 */
     @Serializable

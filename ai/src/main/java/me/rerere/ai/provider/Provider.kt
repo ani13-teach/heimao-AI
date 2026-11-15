@@ -92,8 +92,8 @@ sealed interface RetryStatus {
  *
  * [retryPolicy] is null by default, which attempts one request exactly once — the behavior
  * every caller had before retries existed. With a policy, a retryable failure or an empty
- * response is retried until the policy runs out, and each attempt starts from [responseMessages]
- * so a failed attempt cannot leak partial output into the next one.
+ * response is retried until the policy runs out. By default each attempt starts from
+ * [responseMessages]; [resumeOnRetry] retains received text and requests a continuation.
  */
 suspend fun <T : ProviderSetting> Provider<T>.generateTextWithModelTransport(
     providerSetting: T,
@@ -101,6 +101,9 @@ suspend fun <T : ProviderSetting> Provider<T>.generateTextWithModelTransport(
     params: TextGenerationParams,
     responseMessages: List<UIMessage> = messages,
     retryPolicy: RetryPolicy? = null,
+    resumeOnRetry: Boolean = false,
+    attemptBudget: GenerationAttemptBudget? = null,
+    retryAllowed: () -> Boolean = { true },
     onRetryStatus: (suspend (RetryStatus) -> Unit)? = null,
     onUpdateMessages: suspend (List<UIMessage>) -> Unit = {},
 ): List<UIMessage> {
@@ -113,16 +116,23 @@ suspend fun <T : ProviderSetting> Provider<T>.generateTextWithModelTransport(
     } else {
         params
     }
+    var cacheAttempt = 0
+    fun nextAttemptParams(): TextGenerationParams {
+        attemptBudget?.beginAttempt()
+        return transportParams.copy(cacheAttempt = ++cacheAttempt)
+    }
     if (params.model.streamOutput == false) {
         val updatedMessages = withRetries(
             policy = retryPolicy,
+            budget = attemptBudget,
+            retryAllowed = retryAllowed,
             responseMessages = responseMessages,
             onRetryStatus = onRetryStatus,
             // 非流式失败不会中途更新界面，没有半截内容需要回退
             onDiscardAttempt = {},
             attempt = {
                 responseMessages.handleTextGenerationResult(
-                    result = generateText(providerSetting, messages, transportParams),
+                    result = generateText(providerSetting, messages, nextAttemptParams()),
                     model = params.model,
                 )
             },
@@ -131,19 +141,49 @@ suspend fun <T : ProviderSetting> Provider<T>.generateTextWithModelTransport(
         return updatedMessages
     }
 
+    var retryBase = responseMessages
+    var partialMessages = responseMessages
+    var requestSuffix = emptyList<UIMessage>()
     return withRetries(
         policy = retryPolicy,
+        budget = attemptBudget,
+        retryAllowed = retryAllowed,
         responseMessages = responseMessages,
+        attemptBase = { retryBase },
         onRetryStatus = onRetryStatus,
-        // 回退到请求前的消息列表，界面和会话都不留下上一次尝试的半截内容
-        onDiscardAttempt = { onUpdateMessages(responseMessages) },
+        onDiscardAttempt = {
+            val continuation = if (resumeOnRetry) {
+                prepareRetryContinuation(responseMessages, partialMessages)
+            } else null
+            retryBase = continuation?.responseMessages ?: responseMessages
+            requestSuffix = continuation?.requestSuffix.orEmpty()
+            partialMessages = retryBase
+            onUpdateMessages(retryBase)
+        },
         attempt = {
-            // 累积器保存了 part 下标，必须每次尝试都新建
-            val streamChunkHandler = StreamChunkHandler(params.model)
-            var attemptMessages = responseMessages
-            streamText(providerSetting, messages, transportParams).collect { chunk ->
-                attemptMessages = streamChunkHandler.handle(attemptMessages, chunk)
-                onUpdateMessages(attemptMessages)
+            val streamChunkHandler = StreamChunkHandler(params.model, continueLastText = requestSuffix.isNotEmpty())
+            var attemptMessages = retryBase
+            val attemptParams = nextAttemptParams().let { next ->
+                next.copy(logicalPrompt = next.logicalPrompt?.let { prompt ->
+                    prompt.copy(currentToolLoop = prompt.currentToolLoop + requestSuffix)
+                })
+            }
+            var finished = false
+            try {
+                streamText(providerSetting, messages + requestSuffix, attemptParams).collect { chunk ->
+                    if (chunk is StreamChunk.Finish) finished = true
+                    attemptMessages = streamChunkHandler.handle(attemptMessages, chunk)
+                    partialMessages = attemptMessages
+                    onUpdateMessages(attemptMessages)
+                }
+                if (!finished) throw IOException("response stream ended before completion")
+            } catch (error: Throwable) {
+                if (resumeOnRetry && error !is CancellationException) {
+                    partialMessages = prepareRetryContinuation(responseMessages, partialMessages)
+                        ?.responseMessages ?: responseMessages
+                    onUpdateMessages(partialMessages)
+                }
+                throw error
             }
             attemptMessages
         },
@@ -152,7 +192,10 @@ suspend fun <T : ProviderSetting> Provider<T>.generateTextWithModelTransport(
 
 private suspend fun withRetries(
     policy: RetryPolicy?,
+    budget: GenerationAttemptBudget?,
+    retryAllowed: () -> Boolean,
     responseMessages: List<UIMessage>,
+    attemptBase: () -> List<UIMessage> = { responseMessages },
     onRetryStatus: (suspend (RetryStatus) -> Unit)?,
     onDiscardAttempt: suspend () -> Unit,
     attempt: suspend () -> List<UIMessage>,
@@ -166,6 +209,7 @@ private suspend fun withRetries(
 
     try {
         while (true) {
+            val base = attemptBase()
             var produced: List<UIMessage>? = null
             var failure: Throwable? = null
             try {
@@ -176,7 +220,7 @@ private suspend fun withRetries(
             }
 
             val result = produced
-            if (result != null && result.hasGeneratedContentSince(responseMessages)) {
+            if (result != null && result.hasGeneratedContentSince(base)) {
                 if (attemptIndex > 1) {
                     waitingNoticeOutstanding = false
                     onRetryStatus?.invoke(RetryStatus.Recovered)
@@ -191,7 +235,7 @@ private suspend fun withRetries(
                 elapsedMillis = startedAt.elapsedNow().inWholeMilliseconds,
                 error = cause,
             )
-            if (delayMillis == null) {
+            if (delayMillis == null || !retryAllowed() || budget?.canAttemptAfter(delayMillis) == false) {
                 failure?.let { throw it }
                 // 空回复且不再重试：保持加入重试之前的行为，返回拿到的空结果
                 println("[generateText] empty response and no retry left")
@@ -214,7 +258,7 @@ private suspend fun withRetries(
 }
 
 /** 本次尝试是否产生了内容：新增消息里有内容部件，或已有末条消息的内容发生变化。 */
-private fun List<UIMessage>.hasGeneratedContentSince(base: List<UIMessage>): Boolean {
+fun List<UIMessage>.hasGeneratedContentSince(base: List<UIMessage>): Boolean {
     if (size > base.size) {
         return drop(base.size).any { message -> message.parts.any { it.isGeneratedContent() } }
     }
@@ -262,6 +306,8 @@ data class TextGenerationParams(
     /** Opaque conversation identity; never serialized as an internal API field. */
     @Transient val promptCacheKey: String? = null,
     @Transient val onPromptCacheSnapshot: ((PromptCacheSnapshot) -> Unit)? = null,
+    @Transient val cacheDiagnostics: CacheRequestDiagnostics? = null,
+    @Transient val cacheAttempt: Int = 1,
 )
 
 @Serializable

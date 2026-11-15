@@ -21,6 +21,15 @@ interface KeyRoulette {
 
 private val SPLIT_KEY_REGEX = "[\\s,]+".toRegex() // 空格换行和逗号
 
+/** Stable choice for a conversation; existing single-key selection remains unchanged. */
+fun sessionApiKey(keys: String, sessionId: String): String {
+    val available = splitKey(keys)
+    if (available.isEmpty()) return keys
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(sessionId.toByteArray(Charsets.UTF_8))
+    val index = java.math.BigInteger(1, digest).mod(java.math.BigInteger.valueOf(available.size.toLong())).toInt()
+    return available[index]
+}
+
 private fun splitKey(key: String): List<String> {
     return key
         .split(SPLIT_KEY_REGEX)

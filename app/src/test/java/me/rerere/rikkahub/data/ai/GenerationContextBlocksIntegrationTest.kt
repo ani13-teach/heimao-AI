@@ -195,6 +195,82 @@ class GenerationContextBlocksIntegrationTest {
         assertTrue(runCatching { transformContextBlockInput(originals, blocks) { it + it.first() } }.isFailure)
     }
 
+    @Test fun `zero trigger restores originals across sends regeneration and tool continuation`() = runBlocking {
+        val originals = listOf(UIMessage.user("old " + "x".repeat(6000)), UIMessage.assistant("old answer"),
+            UIMessage.user("recent"), UIMessage.assistant("recent answer"), UIMessage.user("current"))
+        val source = conversation(originals)
+        val initial = LogicalPrompt.fromMessages(originals)
+        val saved = compactContextBlocks(initial, source, originals, emptyList(),
+            estimatePromptTokens(initial), 300) { _, _ -> "saved facts" }.activeBlocks
+        val variants = listOf(
+            originals,
+            originals.dropLast(1),
+            originals + UIMessage.assistant("").copy(parts = listOf(
+                UIMessagePart.Tool("call", "read", "{}", listOf(UIMessagePart.Text("result"))))),
+        )
+        variants.forEach { messages ->
+            val current = generationContextConversation(source, minOf(originals.size, messages.size), messages, emptyList())
+            val result = prepareContextBlockPrompt(current, messages, saved, 0,
+                buildPrompt = { blocks ->
+                    assertTrue(blocks.isEmpty())
+                    LogicalPrompt.fromMessages(transformContextBlockInput(messages, blocks) { it })
+                },
+                compactPrompt = { _, _ -> error("Disabled compression must not run") },
+            )
+            assertEquals(messages, result.prompt.toMessages())
+            assertTrue(result.blocks.isEmpty())
+            assertTrue(result.activeBlocks.isEmpty())
+            assertTrue(estimatePromptTokens(result.prompt) > 300)
+        }
+        assertEquals(originals, source.currentMessages)
+        assertEquals(saved, activeContextBlocks(source, originals, saved))
+    }
+
+    @Test fun `zero trigger ignores legacy summary and preserves uncompressed conversations`() = runBlocking {
+        val originals = listOf(UIMessage.user("old " + "x".repeat(6000)), UIMessage.assistant("old answer"),
+            UIMessage.user("recent"), UIMessage.assistant("recent answer"), UIMessage.user("current"))
+        val marker = me.rerere.ai.ui.ContextCompression(
+            sourceHash = contextSourceHash(originals.take(2)), summary = "legacy facts",
+        )
+        val legacyMessages = originals.mapIndexed { index, message ->
+            if (index == 1) message.copy(contextCompression = marker) else message
+        }
+        listOf(originals, legacyMessages).forEach { messages ->
+            val source = conversation(messages)
+            if (messages == legacyMessages) assertNotNull(legacyContextBlock(source, messages))
+            val result = prepareContextBlockPrompt(source, messages, emptyList(), 0,
+                buildPrompt = { blocks -> LogicalPrompt.fromMessages(projectContextBlocks(messages, blocks)) },
+                compactPrompt = { _, _ -> error("Disabled compression must not run") },
+            )
+            assertEquals(messages, result.prompt.toMessages())
+            assertTrue(result.blocks.isEmpty())
+            assertTrue(result.activeBlocks.isEmpty())
+        }
+    }
+
+    @Test fun `positive trigger reuses saved summary and runs budget check`() = runBlocking {
+        val originals = listOf(UIMessage.user("old " + "x".repeat(6000)), UIMessage.assistant("old answer"),
+            UIMessage.user("recent"), UIMessage.assistant("recent answer"), UIMessage.user("current"))
+        val source = conversation(originals)
+        val initial = LogicalPrompt.fromMessages(originals)
+        val saved = compactContextBlocks(initial, source, originals, emptyList(),
+            estimatePromptTokens(initial), 300) { _, _ -> "saved facts" }.activeBlocks
+        var checks = 0
+        val result = prepareContextBlockPrompt(source, originals, saved, 100_000,
+            buildPrompt = { blocks -> LogicalPrompt.fromMessages(projectContextBlocks(originals, blocks)) },
+            compactPrompt = { prompt, blocks ->
+                checks++
+                compactContextBlocks(prompt, source, originals, blocks, 100_000, 300) { _, _ ->
+                    error("Below threshold must reuse summary")
+                }
+            },
+        )
+        assertEquals(1, checks)
+        assertEquals(saved, result.activeBlocks)
+        assertEquals(projectContextBlocks(originals, saved), result.prompt.toMessages())
+        assertTrue(result.blocks.isEmpty())
+    }
+
     @Test fun `failed block persistence never exposes provider prompt`() = runBlocking {
         val originals = listOf(UIMessage.user("current"))
         var providerCalled = false

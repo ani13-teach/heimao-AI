@@ -81,7 +81,7 @@ git diff --check
 
 ## 验证与数据兼容
 
-- 构建配置、测试地图及发布步骤见维护指南；PowerShell 使用 `.\gradlew.bat`，本机推荐 JDK 21，JVM target 17。Chaquopy 17.1.0 / Python 3.13 要求构建机同主次版本 Python；numpy 1.26.2、pandas 2.1.3、matplotlib 3.8.4、openpyxl 3.1.5 固定版本。
+- 构建配置、测试地图及发布步骤见维护指南；PowerShell 使用 `.\gradlew.bat`，本机推荐 JDK 21，JVM target 17。Chaquopy 17.1.0 的 Python 完整版本由 `.python-version` 固定为 3.13.16，构建机解释器必须完全一致；通过 `local.properties` 的 `python.executable` 或 `-PbuildPython` 指定。`app/requirements.txt` 固定全部 Python 依赖。默认只打包 ARM64；x86_64 验证使用 `-PtargetAbis=x86_64`。
 - Room 当前版本以 `AppDatabase.kt` 为准，结构变更同步迁移注册、app/schemas、备份 schema gate 和设备迁移测试。
 - 保持永久会话编号不复用、总结来源助手归属及 AI 历史搜索助手范围。App 消息搜索默认当前助手，可切换所有助手，同时匹配标题与正文。
 - 只编译或存在测试文件不等于通过端到端验证；设备测试、Provider 调用和 APK 安装没执行就如实说明。

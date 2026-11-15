@@ -88,6 +88,7 @@ private fun createReadFileTool(
     accessGate: AssistantWorkspaceAccessGate,
 ) = Tool(
     name = "workspace_read_file",
+    supportsParallelCalls = true,
     description = """
         Read a file from the current conversation's workspace. Paths must be absolute and remain under /workspace.
         Supports UTF-8 text files and image files (png, jpg, jpeg, gif, webp, bmp, svg, heic, heif, avif, ico).
@@ -102,7 +103,7 @@ private fun createReadFileTool(
     },
     needsApproval = { WORKSPACE_TOOL_REQUIRES_APPROVAL },
     execute = { input ->
-        accessGate.withWorkspaceAccess(assistantId, conversationId, workspaceId) {
+        accessGate.withWorkspaceReadAccess(assistantId, conversationId, workspaceId) {
             val params = input.jsonObject
         val rawPath = params.string("path").orEmpty()
         runWorkspaceAudit(

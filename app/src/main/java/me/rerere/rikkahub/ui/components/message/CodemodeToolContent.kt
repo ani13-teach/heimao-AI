@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonElement
 import me.rerere.ai.ui.CodemodeExecution
+import me.rerere.ai.ui.CodemodeOperation
 import me.rerere.ai.ui.CodemodeStatus
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.codemodeExecution
@@ -39,6 +40,14 @@ internal fun CodemodeStatus.displayName(): String = when (this) {
 internal fun CodemodeExecution.summary(): String = "${status.displayName()} · ${operations.size} 项操作"
 
 private fun JsonElement.pretty(): String = JsonInstantPretty.encodeToString(this)
+
+internal fun CodemodeOperation.truncationNotice(): String? = when {
+    previewTruncated && toolOutputTruncated -> "预览已省略部分内容；工具返回的输出已截断"
+    previewTruncated -> "预览已省略部分内容"
+    toolOutputTruncated -> "工具返回的输出已截断"
+    truncated -> "历史记录不完整"
+    else -> null
+}
 
 @Composable
 internal fun ChainOfThoughtScope.CodemodeToolContent(
@@ -85,8 +94,8 @@ internal fun ChainOfThoughtScope.CodemodeToolContent(
                                     CodemodeField("参数", operation.arguments.pretty())
                                     operation.result?.let { CodemodeField("结果", it.pretty()) }
                                     operation.error?.let { CodemodeError(it) }
-                                    if (operation.truncated) {
-                                        Text("结果已截断", style = MaterialTheme.typography.labelSmall,
+                                    operation.truncationNotice()?.let { notice ->
+                                        Text(notice, style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
@@ -166,7 +175,7 @@ internal fun formatCodemodeToolMarkdown(tool: UIMessagePart.Tool): String? {
             appendCode("参数", operation.arguments.pretty(), "json")
             operation.result?.let { appendCode("结果", it.pretty(), "json") }
             operation.error?.let { appendCode("错误", it) }
-            if (operation.truncated) appendLine("结果已截断")
+            operation.truncationNotice()?.let { appendLine(it) }
         }
         appendLine()
         appendCode("原始输入", tool.input, "json")

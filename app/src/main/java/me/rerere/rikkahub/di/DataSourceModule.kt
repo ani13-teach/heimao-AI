@@ -17,6 +17,7 @@ import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.ai.AIRequestInterceptor
 import me.rerere.rikkahub.data.ai.transformers.AssistantTemplateLoader
 import me.rerere.rikkahub.data.ai.GenerationHandler
+import me.rerere.rikkahub.data.ai.ImageGenerationService
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
 import me.rerere.rikkahub.data.api.RikkaHubAPI
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -201,6 +202,8 @@ val dataSourceModule = module {
 
     single { McpManager(settingsStore = get(), appScope = get(), filesManager = get(), chatLogStore = get(), appEventBus = get()) }
 
+    single { ImageGenerationService(context = get(), providerManager = get(), filesManager = get()) }
+
     single {
         GenerationHandler(
             context = get(),
@@ -210,6 +213,7 @@ val dataSourceModule = module {
             workspaceRepository = get(),
             workspaceAccessGate = get(),
             chatLogStore = get(),
+            imageGenerationService = get(),
         )
     }
 

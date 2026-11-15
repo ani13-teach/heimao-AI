@@ -49,6 +49,16 @@ class CacheLogSummaryTest {
     }
 
     @Test
+    fun `write only usage is not counted as a measured read miss`() {
+        val writeOnly = usage().copy(cacheReadReported = false, cacheReadTokens = 0, cacheWriteTokens = 100)
+        assertNull(writeOnly.cacheHitRate)
+        val summary = summarizeCacheLogs(listOf(writeOnly, usage())).single()
+        assertEquals(1, summary.cacheReports)
+        assertEquals(100L, summary.inputTokens)
+        assertEquals(60L, summary.cacheReadTokens)
+    }
+
+    @Test
     fun `summary uses long counters`() {
         val big = usage().copy(promptTokens = Int.MAX_VALUE, cacheReadTokens = Int.MAX_VALUE)
         val summary = summarizeCacheLogs(listOf(big, big)).single()

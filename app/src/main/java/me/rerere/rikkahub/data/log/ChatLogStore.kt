@@ -1,10 +1,14 @@
 package me.rerere.rikkahub.data.log
 
 import android.content.Context
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.provider.CacheWireTracker
+import me.rerere.ai.provider.CacheRequestDiagnostics
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.PromptCacheSnapshot
@@ -13,7 +17,7 @@ import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.SettingsStore
 
 /**
- * 日志的唯一入口。负责等级门控和落盘时机，字段怎么填都在这里，调用方不用管。
+ * 日志的唯一入口。负责按类别控制记录和落盘时机。
  */
 class ChatLogStore(
     private val context: Context,
@@ -29,13 +33,74 @@ class ChatLogStore(
     }
 
     private val promptCacheTracker = PromptCacheTracker()
+    private val wireTracker = CacheWireTracker()
+    private val writeQueueLock = Any()
+    private var pendingWrite: Job? = null
+
+    private suspend fun flushWrites() {
+        synchronized(writeQueueLock) { pendingWrite }?.join()
+    }
+
+    fun requestDiagnostics(model: Model, provider: ProviderSetting, sessionKey: String? = null): CacheRequestDiagnostics? {
+        if (!cacheDiagnosticsEnabled && !reasoningDiagnosticsEnabled) return null
+        val scopeSession = sessionKey ?: UUID.randomUUID().toString()
+        return CacheRequestDiagnostics(wireTracker, "$scopeSession:${provider.id}:${model.id}") { request ->
+            if (cacheDiagnosticsEnabled) {
+                record(ChatLogEntry.CacheRequest(
+                    timestamp = request.startedAt,
+                    sessionKey = sessionKey,
+                    providerId = provider.id.toString(),
+                    providerName = sanitizeLogText(provider.name),
+                    modelId = sanitizeLogText(model.modelId.ifBlank { model.id.toString() }),
+                    request = request.copy(serverRequestId = request.serverRequestId?.let(::sanitizeLogText), reasoning = null),
+                ))
+            }
+            if (reasoningDiagnosticsEnabled && request.reasoning != null) {
+                record(ChatLogEntry.ReasoningRequest(
+                    timestamp = request.startedAt,
+                    sessionKey = sessionKey,
+                    providerId = provider.id.toString(),
+                    providerName = sanitizeLogText(provider.name),
+                    modelId = sanitizeLogText(model.modelId.ifBlank { model.id.toString() }),
+                    request = request,
+                    versionName = me.rerere.rikkahub.BuildConfig.VERSION_NAME,
+                    versionCode = me.rerere.rikkahub.BuildConfig.VERSION_CODE.toInt(),
+                ))
+            }
+        }.also { it.captureReasoning = reasoningDiagnosticsEnabled }
+    }
+
+    fun recordReasoningResult(
+        model: Model, provider: ProviderSetting, sessionKey: String?, stepId: String?,
+        message: me.rerere.ai.ui.UIMessage?, baseline: me.rerere.ai.ui.UIMessage? = null,
+    ) {
+        if (!reasoningDiagnosticsEnabled || stepId == null) return
+        val reasoning = message?.parts.orEmpty().filterIsInstance<me.rerere.ai.ui.UIMessagePart.Reasoning>()
+        record(ChatLogEntry.ReasoningResult(
+            timestamp = System.currentTimeMillis(), sessionKey = sessionKey,
+            providerId = provider.id.toString(), providerName = sanitizeLogText(provider.name),
+            modelId = sanitizeLogText(model.modelId.ifBlank { model.id.toString() }), stepId = stepId,
+            reasoningParts = reasoning.size, reasoningChars = reasoning.sumOf { it.reasoning.length.toLong() },
+            textChars = message?.parts.orEmpty().filterIsInstance<me.rerere.ai.ui.UIMessagePart.Text>().sumOf { it.text.length.toLong() },
+            baselineReasoningChars = baseline?.parts.orEmpty().filterIsInstance<me.rerere.ai.ui.UIMessagePart.Reasoning>().sumOf { it.reasoning.length.toLong() },
+            baselineTextChars = baseline?.parts.orEmpty().filterIsInstance<me.rerere.ai.ui.UIMessagePart.Text>().sumOf { it.text.length.toLong() },
+        ))
+    }
+
+    suspend fun exportCacheDiagnostics(versionName: String, versionCode: Int): String = withContext(Dispatchers.IO) {
+        flushWrites()
+        CacheLogExport.encode(ChatLogFile.read(context), versionName, versionCode)
+    }
 
     val cacheDiagnosticsEnabled: Boolean
-        get() = settingsStore.settingsFlow.value.chatLogLevel == ChatLogLevel.ALL
+        get() = ChatLogCategory.CACHE in settingsStore.settingsFlow.value.chatLogCategories
+
+    private val reasoningDiagnosticsEnabled: Boolean
+        get() = ChatLogCategory.REASONING in settingsStore.settingsFlow.value.chatLogCategories
 
     fun recordTokenUsage(
         model: Model, provider: ProviderSetting, usage: TokenUsage?,
-        sessionKey: String? = null, cacheSnapshot: PromptCacheSnapshot? = null,
+        sessionKey: String? = null, cacheSnapshot: PromptCacheSnapshot? = null, stepId: String? = null,
     ) {
         if (!cacheDiagnosticsEnabled) return
         val diagnostic = if (sessionKey != null && cacheSnapshot != null) {
@@ -61,6 +126,8 @@ class ChatLogStore(
                 cacheUsageReported = usage?.cacheUsageReported
                     ?: if (resolved.cacheReadTokens > 0 || resolved.cacheWriteTokens > 0) true else null,
                 cacheDiagnostic = diagnostic,
+                stepId = stepId,
+                cacheReadReported = usage?.cacheReadReported,
             )
         )
     }
@@ -98,11 +165,13 @@ class ChatLogStore(
     }
 
     suspend fun recent(limit: Int = MAX_ENTRIES): List<ChatLogEntry> = withContext(Dispatchers.IO) {
+        flushWrites()
         ChatLogFile.read(context).sortedByDescending { it.timestamp }.take(limit)
     }
 
     /** 启动时调用：丢掉早于保留期的记录，顺手压实读不出来的坏行。 */
     suspend fun pruneExpired(now: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
+        flushWrites()
         val kept = ChatLogFile.read(context)
             .filter { now - it.timestamp < RETENTION_MILLIS }
             .sortedBy { it.timestamp }
@@ -110,13 +179,21 @@ class ChatLogStore(
     }
 
     suspend fun clear() = withContext(Dispatchers.IO) {
+        flushWrites()
         ChatLogFile.delete(context)
         promptCacheTracker.clear()
+        wireTracker.clear()
     }
 
     private fun record(entry: ChatLogEntry) {
-        if (!settingsStore.settingsFlow.value.chatLogLevel.allows(entry)) return
+        if (!settingsStore.settingsFlow.value.chatLogCategories.allows(entry)) return
         // 落盘放 IO 线程，且不等结果：写日志不能拖慢生成，也不能让写失败冒到调用方。
-        appScope.launch(Dispatchers.IO) { ChatLogFile.append(context, entry) }
+        synchronized(writeQueueLock) {
+            val previous = pendingWrite
+            pendingWrite = appScope.launch(Dispatchers.IO) {
+                previous?.join()
+                ChatLogFile.append(context, entry)
+            }
+        }
     }
 }

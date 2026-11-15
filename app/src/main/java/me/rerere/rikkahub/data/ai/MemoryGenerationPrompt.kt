@@ -22,8 +22,11 @@ internal fun buildMemoryGenerationPrompt(
     claudeMemoryCacheBlocks: List<ClaudeMemoryCacheBlock>?,
     memoryDelta: List<UIMessage>,
     claudeMemoryPatches: List<UIMessage>,
+    appendOnlyMemory: Boolean = false,
 ): LogicalPrompt {
     val ordinary = memoryMode == MemoryMode.ORDINARY
+    val stableMemory = ordinary && appendOnlyMemory && claudeMemoryCacheBlocks != null
+    val patches = claudeMemoryPatches.ifEmpty { memoryDelta }
     val latestUserIndex = conversationMessages.latestRealUserIndex()
     return LogicalPrompt(
         tools = tools,
@@ -34,15 +37,19 @@ internal fun buildMemoryGenerationPrompt(
             conversationMessages
         },
         transientContext = additionalContextMessages,
-        memorySnapshot = if (ordinary && memorySnapshot.any { it.content.isNotBlank() }) {
+        memorySnapshot = if (stableMemory) {
+            claudeMemoryCacheBlocks.orEmpty().map { block ->
+                UIMessage.system(prompt = block.text).copy(isSynthetic = true)
+            }
+        } else if (ordinary && memorySnapshot.any { it.content.isNotBlank() }) {
             listOf(UIMessage.system(prompt = buildMemoryPrompt(memorySnapshot)).copy(isSynthetic = true))
         } else {
             emptyList()
         },
+        memoryDelta = if (stableMemory) patches else emptyList(),
         claudeMemoryCacheBlocks = if (ordinary) claudeMemoryCacheBlocks else null,
-        claudeMemoryDelta = if (ordinary) {
-            // Committed patches already include the pending delta; adding both would duplicate it.
-            claudeMemoryPatches.ifEmpty { memoryDelta }
+        claudeMemoryDelta = if (ordinary && !stableMemory) {
+            patches
         } else {
             emptyList()
         },

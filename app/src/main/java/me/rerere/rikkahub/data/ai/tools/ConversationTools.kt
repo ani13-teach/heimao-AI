@@ -30,6 +30,7 @@ fun createConversationTools(
 ): List<Tool> = listOf(
     Tool(
         name = "recent_chats",
+        supportsParallelCalls = true,
         description = """
             List recent conversations with this assistant. Only lightweight metadata is returned,
             ordered by pinned first and then most recently updated. Use conversation_search for content.
@@ -62,6 +63,7 @@ fun createConversationTools(
     ),
     Tool(
         name = "conversation_search",
+        supportsParallelCalls = true,
         description = """
             Full-text search across this assistant's past conversations. Other assistants and the
             current conversation are excluded. Results are snippets; use conversation_read with the
@@ -113,6 +115,7 @@ fun createConversationTools(
     ),
     Tool(
         name = "conversation_read",
+        supportsParallelCalls = true,
         description = """
             Read a small visible-text window around one conversation_search hit. The conversation
             must belong to this assistant. System messages, reasoning, tool output, and attachment

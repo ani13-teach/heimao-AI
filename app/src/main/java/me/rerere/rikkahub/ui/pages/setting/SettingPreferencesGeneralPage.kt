@@ -295,6 +295,22 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                     if (settings.autoRetryEnabled) {
                         item(
                             headlineContent = {
+                                Text(stringResource(R.string.setting_display_page_auto_retry_resume_title))
+                            },
+                            supportingContent = {
+                                Text(stringResource(R.string.setting_display_page_auto_retry_resume_desc))
+                            },
+                            trailingContent = {
+                                Switch(
+                                    checked = settings.autoRetryResumeEnabled,
+                                    onCheckedChange = {
+                                        vm.updateSettings(settings.copy(autoRetryResumeEnabled = it))
+                                    },
+                                )
+                            },
+                        )
+                        item(
+                            headlineContent = {
                                 Text(stringResource(R.string.setting_display_page_auto_retry_max_attempts_title))
                             },
                             supportingContent = {

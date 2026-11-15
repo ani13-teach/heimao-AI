@@ -76,7 +76,7 @@ object ChatLogFile {
         }
     }
 
-    /** 崩溃时同步写入。等级设为「关」也照写：崩溃是最该留痕的一类。 */
+    /** 崩溃时同步写入，由调用方检查错误日志是否开启。 */
     fun appendCrash(context: Context, threadName: String, error: Throwable) {
         append(
             context,

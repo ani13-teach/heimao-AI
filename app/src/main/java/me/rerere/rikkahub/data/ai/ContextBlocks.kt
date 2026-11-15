@@ -190,6 +190,24 @@ internal data class BlockCompactionResult(
     val activeBlocks: List<ContextBlock>,
 )
 
+/** Disabled compression bypasses both saved summaries and the compaction pipeline. */
+internal suspend fun prepareContextBlockPrompt(
+    conversation: Conversation,
+    messages: List<UIMessage>,
+    existingBlocks: List<ContextBlock>,
+    triggerTokens: Int,
+    buildPrompt: suspend (List<ContextBlock>) -> LogicalPrompt,
+    compactPrompt: suspend (LogicalPrompt, List<ContextBlock>) -> BlockCompactionResult,
+): BlockCompactionResult {
+    if (triggerTokens == 0) {
+        return BlockCompactionResult(buildPrompt(emptyList()), emptyList(), emptyList())
+    }
+    val active = activeContextBlocks(conversation, messages, existingBlocks)
+    val legacy = legacyContextBlock(conversation, messages)
+    val projected = activeContextBlocks(conversation, messages, active + listOfNotNull(legacy))
+    return compactPrompt(buildPrompt(projected), projected)
+}
+
 /** Roll the prior summary and newly eligible originals into one immutable snapshot. */
 internal suspend fun compactContextBlocks(
     prompt: LogicalPrompt,

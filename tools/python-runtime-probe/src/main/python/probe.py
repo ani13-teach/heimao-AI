@@ -1,5 +1,6 @@
 import json
 import os
+import platform
 import time
 import warnings
 from pathlib import Path
@@ -33,6 +34,9 @@ def run(private_dir, task, started_callback):
     assert int((matrix @ matrix)[2, 2]) == 111
     frame = pd.DataFrame({"group": ["a", "a", "b"], "value": [2, 3, 7]})
     assert frame.groupby("group")["value"].sum().to_dict() == {"a": 5, "b": 7}
+    frame.to_excel(root / "dataframe.xlsx", index=False)
+    restored_frame = pd.read_excel(root / "dataframe.xlsx")
+    assert restored_frame.to_dict("list") == frame.to_dict("list")
     book_path = root / "probe.xlsx"
     book = openpyxl.Workbook()
     book.active.append(["项目", "数值"])
@@ -76,7 +80,8 @@ def run(private_dir, task, started_callback):
             plt.close(fig)
     assert image_path.stat().st_size > 1000
     assert image_path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
-    return json.dumps({"numpy": np.__version__, "pandas": pd.__version__,
+    return json.dumps({"python": platform.python_version(),
+                       "numpy": np.__version__, "pandas": pd.__version__,
                        "matplotlib": matplotlib.__version__, "openpyxl": openpyxl.__version__,
                        "font": chosen, "xlsx": str(book_path), "png": str(image_path),
                        "matrix_result": 111, "sum": 12}, ensure_ascii=False)

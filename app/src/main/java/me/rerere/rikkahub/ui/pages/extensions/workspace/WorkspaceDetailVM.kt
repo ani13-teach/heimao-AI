@@ -1,8 +1,11 @@
 package me.rerere.rikkahub.ui.pages.extensions.workspace
 
+import android.content.ContentResolver
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -10,6 +13,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -19,6 +23,7 @@ import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.db.entity.WorkspaceSnapshotEntity
 import me.rerere.rikkahub.data.model.redactWorkspaceText
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.data.workspace.DocumentTreeImportSource
 import me.rerere.rikkahub.data.workspace.WorkspaceSnapshotLimitExceeded
 import me.rerere.rikkahub.data.workspace.WorkspaceSnapshotLimitUiState
 import me.rerere.rikkahub.data.workspace.WorkspaceSnapshotService
@@ -157,6 +162,27 @@ class WorkspaceDetailVM(
                 refresh()
             }.onFailure { error ->
                 _state.update { it.copy(error = error.message ?: "导入文件失败") }
+            }
+        }
+    }
+
+    fun importDirectory(resolver: ContentResolver, treeUri: Uri) {
+        if (state.value.importBusy) return
+        val destination = state.value
+        _state.update { it.copy(importBusy = true, error = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val source = DocumentTreeImportSource.fromTreeUri(resolver, treeUri)
+                    repository.importDirectory(id, destination.area, destination.path, source)
+                }
+                refresh()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.update { it.copy(error = error.message ?: "导入文件夹失败") }
+            } finally {
+                _state.update { it.copy(importBusy = false) }
             }
         }
     }
@@ -500,6 +526,7 @@ data class WorkspaceDetailState(
     val path: String = "",
     val entries: List<WorkspaceFileEntry> = emptyList(),
     val loading: Boolean = false,
+    val importBusy: Boolean = false,
     val error: String? = null,
     // 公共 (shared) Linux 环境: 本工作区是否使用、占用空间、引用者、恢复点与工具探测结果.
     val sharedEnvironment: SharedEnvironmentUiState = SharedEnvironmentUiState(),

@@ -8,23 +8,23 @@ import org.junit.Test
 
 class AssistantCodemodeSerializationTest {
     @Test
-    fun `old assistant without codemode setting defaults to enabled`() {
+    fun `assistant without legacy setting loads normally`() {
         val assistant = JsonInstant.decodeFromString<Assistant>("""{"name":"legacy","localTools":[]}""")
-        assertTrue(assistant.enableWorkspaceCodemode)
         assertEquals("legacy", assistant.name)
         assertTrue(assistant.localTools.isEmpty())
     }
 
     @Test
-    fun `explicit codemode setting survives serialization independently of local tools`() {
+    fun `legacy codemode setting is ignored and omitted from saved settings`() {
         listOf(true, false).forEach { enabled ->
-            val assistant = Assistant(name = "configured", enableWorkspaceCodemode = enabled)
-            val decoded = JsonInstant.decodeFromString<Assistant>(JsonInstant.encodeToString(assistant))
-            assertEquals(assistant, decoded)
-            assertEquals(enabled, decoded.enableWorkspaceCodemode)
+            val assistant = JsonInstant.decodeFromString<Assistant>(
+                """{"name":"configured","enableWorkspaceCodemode":$enabled,"localTools":[]}"""
+            )
+            val encoded = JsonInstant.encodeToString(assistant)
+            assertEquals("configured", assistant.name)
+            assertTrue(assistant.localTools.isEmpty())
+            assertFalse(encoded.contains("enableWorkspaceCodemode"))
+            assertEquals(assistant, JsonInstant.decodeFromString<Assistant>(encoded))
         }
-        assertFalse(JsonInstant.decodeFromString<Assistant>(
-            """{"enableWorkspaceCodemode":false}"""
-        ).enableWorkspaceCodemode)
     }
 }

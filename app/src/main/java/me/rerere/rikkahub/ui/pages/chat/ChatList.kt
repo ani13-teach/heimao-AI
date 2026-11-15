@@ -123,6 +123,7 @@ fun ChatList(
     onDismissError: (Uuid) -> Unit = {},
     onClearAllErrors: () -> Unit = {},
     onRegenerate: (UIMessage) -> Unit = {},
+    onRegenerateNext: (UIMessage) -> Unit = {},
     onEdit: (UIMessage) -> Unit = {},
     onForkMessage: (UIMessage) -> Unit = {},
     onDelete: (UIMessage) -> Unit = {},
@@ -165,6 +166,7 @@ fun ChatList(
                 onDismissError = onDismissError,
                 onClearAllErrors = onClearAllErrors,
                 onRegenerate = onRegenerate,
+                onRegenerateNext = onRegenerateNext,
                 onEdit = onEdit,
                 onForkMessage = onForkMessage,
                 onDelete = onDelete,
@@ -195,6 +197,7 @@ private fun ChatListNormal(
     onDismissError: (Uuid) -> Unit,
     onClearAllErrors: () -> Unit,
     onRegenerate: (UIMessage) -> Unit,
+    onRegenerateNext: (UIMessage) -> Unit,
     onEdit: (UIMessage) -> Unit,
     onForkMessage: (UIMessage) -> Unit,
     onDelete: (UIMessage) -> Unit,
@@ -335,6 +338,7 @@ private fun ChatListNormal(
                             assistant = assistant,
                             workspaceId = assistant?.workspaceId?.toString(),
                             loading = loading && index == lastMessageIndex,
+                            onRegenerateNext = { onRegenerateNext(node.currentMessage) },
                             onRegenerate = {
                                 onRegenerate(node.currentMessage)
                             },

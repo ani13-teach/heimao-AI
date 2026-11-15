@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.pages.chatlog
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -7,11 +9,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
@@ -21,15 +26,26 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import com.dokar.sonner.ToastType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.BuildConfig
+import me.rerere.rikkahub.ui.context.LocalToaster
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,7 +62,7 @@ import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.log.ChatLogEntry
-import me.rerere.rikkahub.data.log.ChatLogLevel
+import me.rerere.rikkahub.data.log.ChatLogCategory
 import me.rerere.rikkahub.data.log.CacheLogSummary
 import me.rerere.rikkahub.data.log.summarizeCacheLogs
 import me.rerere.ai.provider.CacheBoundary
@@ -64,11 +80,37 @@ private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-
 
 @Composable
 fun ChatLogPage(vm: ChatLogVM = koinViewModel()) {
-    val level by vm.level.collectAsStateWithLifecycle()
+    val categories by vm.categories.collectAsStateWithLifecycle()
     val entries by vm.entries.collectAsStateWithLifecycle()
-    var showSummaries by remember { mutableStateOf(false) }
+    var logView by remember { mutableStateOf(0) }
+    val visibleEntries = remember(entries, logView) {
+        if (logView == 1) entries.filter { it is ChatLogEntry.ReasoningRequest || it is ChatLogEntry.ReasoningResult } else entries
+    }
     val summaries = remember(entries) { summarizeCacheLogs(entries) }
 
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val toaster = LocalToaster.current
+    var exporting by remember { mutableStateOf(false) }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) scope.launch {
+            exporting = true
+            try {
+                val content = vm.exportCacheDiagnostics(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toInt())
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) }
+                        ?: error("无法写入所选文件")
+                }
+                toaster.show("运行诊断日志已导出", type = ToastType.Success)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                toaster.show("导出失败：${error.message.orEmpty()}", type = ToastType.Error)
+            } finally {
+                exporting = false
+            }
+        }
+    }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
@@ -78,6 +120,9 @@ fun ChatLogPage(vm: ChatLogVM = koinViewModel()) {
                 title = { Text(stringResource(R.string.chat_log_page_title)) },
                 navigationIcon = { BackButton() },
                 actions = {
+                    TextButton(enabled = !exporting, onClick = { exportLauncher.launch("runtime-diagnostics-${System.currentTimeMillis()}.json") }) {
+                        Text(if (exporting) "导出中" else "导出")
+                    }
                     IconButton(onClick = { vm.refresh() }) {
                         Icon(HugeIcons.Refresh01, stringResource(R.string.chat_log_refresh))
                     }
@@ -97,31 +142,31 @@ fun ChatLogPage(vm: ChatLogVM = koinViewModel()) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
-                LevelCard(
-                    level = level,
-                    onLevelChange = vm::setLevel,
+                CategoriesCard(
+                    categories = categories,
+                    onCategoryChange = vm::setCategory,
                     modifier = Modifier.padding(horizontal = 8.dp),
                 )
             }
             item {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                    listOf(false to "请求明细", true to "缓存汇总").forEachIndexed { index, (summary, label) ->
+                    listOf("请求明细", "思考诊断", "缓存汇总").forEachIndexed { index, label ->
                         SegmentedButton(
-                            selected = showSummaries == summary,
-                            onClick = { showSummaries = summary },
-                            shape = SegmentedButtonDefaults.itemShape(index, 2),
+                            selected = logView == index,
+                            onClick = { logView = index },
+                            shape = SegmentedButtonDefaults.itemShape(index, 3),
                         ) { Text(label) }
                     }
                 }
             }
-            if (showSummaries) {
+            if (logView == 2) {
                 if (summaries.isEmpty()) {
                     item { Text("暂无缓存用量记录", modifier = Modifier.padding(16.dp)) }
                 }
                 items(summaries) { summary ->
                     CacheSummaryCard(summary, Modifier.padding(horizontal = 8.dp))
                 }
-            } else if (entries.isEmpty()) {
+            } else if (visibleEntries.isEmpty()) {
                 item {
                     Card(
                         modifier = Modifier
@@ -137,7 +182,7 @@ fun ChatLogPage(vm: ChatLogVM = koinViewModel()) {
                     }
                 }
             } else {
-                items(entries) { entry ->
+                items(visibleEntries) { entry ->
                     LogEntryCard(entry = entry, modifier = Modifier.padding(horizontal = 8.dp))
                 }
             }
@@ -146,9 +191,9 @@ fun ChatLogPage(vm: ChatLogVM = koinViewModel()) {
 }
 
 @Composable
-private fun LevelCard(
-    level: ChatLogLevel,
-    onLevelChange: (ChatLogLevel) -> Unit,
+private fun CategoriesCard(
+    categories: Set<ChatLogCategory>,
+    onCategoryChange: (ChatLogCategory, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Card(
@@ -164,17 +209,26 @@ private fun LevelCard(
                 style = MaterialTheme.typography.titleMedium,
             )
             val options = listOf(
-                ChatLogLevel.OFF to R.string.chat_log_level_off,
-                ChatLogLevel.ERRORS_ONLY to R.string.chat_log_level_errors,
-                ChatLogLevel.ALL to R.string.chat_log_level_all,
+                ChatLogCategory.ERROR to R.string.chat_log_category_error,
+                ChatLogCategory.CACHE to R.string.chat_log_category_cache,
+                ChatLogCategory.REASONING to R.string.chat_log_category_reasoning,
             )
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                options.forEachIndexed { index, (value, label) ->
-                    SegmentedButton(
-                        selected = level == value,
-                        onClick = { onLevelChange(value) },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+            Column(modifier = Modifier.fillMaxWidth()) {
+                options.forEach { (category, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .toggleable(
+                                value = category in categories,
+                                role = Role.Checkbox,
+                                onValueChange = { onCategoryChange(category, it) },
+                            )
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Checkbox(checked = category in categories, onCheckedChange = null)
                         Text(stringResource(label))
                     }
                 }
@@ -215,6 +269,9 @@ private fun LogEntryCard(entry: ChatLogEntry, modifier: Modifier = Modifier) {
                 )
                 Text(
                     text = when (entry) {
+                        is ChatLogEntry.ReasoningRequest -> "思考请求诊断"
+                        is ChatLogEntry.ReasoningResult -> "思考显示结果"
+                        is ChatLogEntry.CacheRequest -> "缓存请求诊断"
                         is ChatLogEntry.RequestUsage -> stringResource(R.string.chat_log_type_usage)
                         is ChatLogEntry.ToolFailure -> stringResource(R.string.chat_log_type_tool_failure)
                         is ChatLogEntry.MemoryFailure -> stringResource(R.string.chat_log_type_memory_failure)
@@ -232,6 +289,9 @@ private fun LogEntryCard(entry: ChatLogEntry, modifier: Modifier = Modifier) {
                 )
             }
             when (entry) {
+                is ChatLogEntry.ReasoningRequest -> ReasoningRequestBody(entry)
+                is ChatLogEntry.ReasoningResult -> ReasoningResultBody(entry)
+                is ChatLogEntry.CacheRequest -> CacheRequestBody(entry)
                 is ChatLogEntry.RequestUsage -> RequestUsageBody(entry)
                 is ChatLogEntry.ToolFailure -> ToolFailureBody(entry)
                 is ChatLogEntry.MemoryFailure -> MemoryFailureBody(entry)
@@ -255,7 +315,7 @@ private fun RequestUsageBody(entry: ChatLogEntry.RequestUsage) {
         DetailRow(stringResource(R.string.chat_log_prompt_tokens), entry.promptTokens.formatNumber())
         DetailRow(stringResource(R.string.chat_log_completion_tokens), entry.completionTokens.formatNumber())
         val missingCache = entry.cacheUsageReported == false
-        DetailRow(stringResource(R.string.chat_log_cache_read), if (missingCache) "未报告" else entry.cacheReadTokens.formatNumber())
+        DetailRow(stringResource(R.string.chat_log_cache_read), if (missingCache || entry.cacheReadReported == false) "未报告" else entry.cacheReadTokens.formatNumber())
         DetailRow(stringResource(R.string.chat_log_cache_write), if (missingCache) "未报告" else entry.cacheWriteTokens.formatNumber())
         DetailRow(stringResource(R.string.chat_log_total_tokens), entry.totalTokens.formatNumber())
         DetailRow(stringResource(R.string.chat_log_cache_hit_rate), entry.cacheHitRate.toPercentText())
@@ -274,6 +334,7 @@ private fun RequestUsageBody(entry: ChatLogEntry.RequestUsage) {
                         CacheBoundary.SYSTEM_END -> "系统"
                         CacheBoundary.MEMORY_END -> "记忆"
                         CacheBoundary.HISTORY_END -> "历史"
+                        CacheBoundary.CURRENT_END -> "最新消息"
                     }
                 }
             }
@@ -305,7 +366,7 @@ private fun CacheSummaryCard(summary: CacheLogSummary, modifier: Modifier = Modi
             DetailRow("会话", summary.sessionKey?.takeLast(10) ?: "历史记录")
             DetailRow("生成步骤", summary.steps.toString())
             DetailRow("报告用量", "${summary.usageReports}/${summary.steps}")
-            DetailRow("报告缓存用量", "${summary.cacheReports}/${summary.steps}")
+            DetailRow("报告缓存读取量", "${summary.cacheReports}/${summary.steps}")
             DetailRow("有缓存读取", "${summary.hitSteps}/${summary.cacheReports}")
             DetailRow("已报缓存请求的输入", summary.inputTokens.toString())
             DetailRow("缓存读取", summary.cacheReadTokens.toString())
@@ -353,7 +414,7 @@ private fun CrashBody(entry: ChatLogEntry.Crash) {
 }
 
 @Composable
-private fun DetailRow(label: String, value: String) {
+internal fun DetailRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),

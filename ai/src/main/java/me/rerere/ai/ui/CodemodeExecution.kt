@@ -23,6 +23,8 @@ data class CodemodeOperation(
     val result: JsonElement? = null,
     val error: String? = null,
     val truncated: Boolean = false,
+    val previewTruncated: Boolean = false,
+    val toolOutputTruncated: Boolean = false,
 )
 
 @Serializable

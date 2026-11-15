@@ -21,6 +21,8 @@ data class Model(
     val streamOutput: Boolean? = null,
     /** Null inherits the OpenAI channel's cache-key policy. */
     val promptCacheKeyEnabled: Boolean? = null,
+    val imageEditSupported: Boolean = true,
+    val imageMultipleReferencesSupported: Boolean = true,
 )
 
 @Serializable

@@ -61,6 +61,67 @@ class WorkspaceFileSystem(
         return target.toEntry(root)
     }
 
+    fun importDirectory(
+        root: File,
+        destinationPath: String,
+        source: WorkspaceImportDocument,
+        checkActive: () -> Unit = {},
+    ): WorkspaceFileEntry {
+        fun requireName(name: String) {
+            require(name.isNotBlank() && name != "." && name != ".." &&
+                name.none { it == '/' || it == '\\' || it == '\u0000' }) {
+                "Invalid import name: $name"
+            }
+        }
+        checkActive()
+        require(source.isDirectory) { "Import source is not a directory" }
+        val name = source.name.also(::requireName)
+        val parent = resolvePath(root, destinationPath)
+        require(parent.isDirectory) { "Import destination is not a directory: $destinationPath" }
+        val staging = Files.createTempDirectory(parent.toPath(), ".workspace-import-").toFile()
+        try {
+            fun copyDirectory(document: WorkspaceImportDocument, destination: File, depth: Int) {
+                checkActive()
+                require(depth <= 128) { "Import directory nesting exceeds 128 levels" }
+                for (child in document.children()) {
+                    checkActive()
+                    val childName = child.name.also(::requireName)
+                    val target = File(destination, childName)
+                    require(!Files.exists(target.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        "Duplicate import name: $childName"
+                    }
+                    if (child.isDirectory) {
+                        check(target.mkdir()) { "Cannot create import directory: $childName" }
+                        copyDirectory(child, target, depth + 1)
+                    } else {
+                        child.openInputStream().use { input ->
+                            target.outputStream().use { output ->
+                                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                                while (true) {
+                                    checkActive()
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            copyDirectory(source, staging, 0)
+            checkActive()
+            var target = File(parent, name)
+            var suffix = 1
+            while (Files.exists(target.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                target = File(parent, "$name (${suffix++})")
+            }
+            Files.move(staging.toPath(), target.toPath())
+            return target.toEntry(root)
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
     private fun resolveConflict(file: File): File {
         val stem = file.nameWithoutExtension
         val ext = file.extension.let { if (it.isNotEmpty()) ".$it" else "" }

@@ -1,6 +1,7 @@
 import com.android.build.api.dsl.Packaging
 import com.chaquo.python.TaskBuilder.ReqsAssetsTask
 import com.chaquo.python.TaskBuilder.ReqsTask
+import com.chaquo.python.internal.Common
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import java.io.FileInputStream
@@ -17,6 +18,30 @@ plugins {
     alias(libs.plugins.baselineprofile)
 }
 
+val pythonRuntimeVersion = rootProject.file(".python-version").readText().trim()
+check(Common.PYTHON_VERSIONS.containsKey(pythonRuntimeVersion)) {
+    "Chaquopy does not provide Python $pythonRuntimeVersion"
+}
+val pythonLocalProperties = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+val pythonCommand = providers.gradleProperty("buildPython")
+    .orElse(providers.environmentVariable("HEIMAO_BUILD_PYTHON"))
+    .getOrElse(pythonLocalProperties.getProperty("python.executable", "python"))
+val pythonInfo = providers.exec {
+    commandLine(pythonCommand, "-c",
+        "import platform, sys; print(platform.python_version()); print(sys.executable)")
+}.standardOutput.asText.get().trim().lines()
+check(pythonInfo.first() == pythonRuntimeVersion) {
+    "Build Python ${pythonInfo.first()} must match bundled Python $pythonRuntimeVersion; " +
+        "set python.executable in local.properties or -PbuildPython=/path/to/python"
+}
+val targetAbis = providers.gradleProperty("targetAbis").getOrElse("arm64-v8a")
+    .split(",").map { it.trim() }.distinct()
+check(targetAbis.isNotEmpty() && targetAbis.all { it in setOf("arm64-v8a", "x86_64") }) {
+    "targetAbis must contain arm64-v8a and/or x86_64"
+}
+
 android {
     namespace = "me.rerere.rikkahub"
     compileSdk = 37
@@ -25,13 +50,14 @@ android {
         applicationId = "me.rerere.rikkahub"
         minSdk = 26
         targetSdk = 37
-        versionCode = 189
-        versionName = "2.4.21"
+        versionCode = 207
+        versionName = "2.4.39"
+        buildConfigField("String", "PYTHON_VERSION", "\"$pythonRuntimeVersion\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += targetAbis
         }
     }
 
@@ -40,10 +66,10 @@ android {
             // AppBundle tasks usually contain "bundle" in their name
             //noinspection WrongGradleMethod
             val isBuildingBundle = gradle.startParameter.taskNames.any { it.lowercase().contains("bundle") }
-            isEnable = !isBuildingBundle
+            isEnable = targetAbis.size > 1 && !isBuildingBundle
             reset()
-            include("arm64-v8a", "x86_64")
-            isUniversalApk = true
+            include(*targetAbis.toTypedArray())
+            isUniversalApk = targetAbis.size > 1
         }
     }
 
@@ -126,16 +152,18 @@ android {
 
 chaquopy {
     defaultConfig {
-        version = "3.13"
-        buildPython("python")
+        version = pythonRuntimeVersion.substringBeforeLast(".")
+        buildPython(pythonInfo[1])
+        pyc {
+            src = true
+            pip = true
+            stdlib = true
+        }
         pip {
             options("--index-url", "https://pypi.tuna.tsinghua.edu.cn/simple",
                 "--extra-index-url", "https://chaquo.com/pypi-13.1",
                 "--retries", "0", "--timeout", "45", "--only-binary", ":all:")
-            install("numpy==1.26.2")
-            install("pandas==2.1.3")
-            install("matplotlib==3.8.4")
-            install("openpyxl==3.1.5")
+            install("-r", "requirements.txt")
         }
     }
 }

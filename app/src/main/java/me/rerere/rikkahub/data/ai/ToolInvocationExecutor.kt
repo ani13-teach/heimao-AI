@@ -1,11 +1,15 @@
 package me.rerere.rikkahub.data.ai
 
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.async
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.CodemodeStatus
@@ -15,7 +19,6 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.codemodeExecution
 import me.rerere.ai.ui.interruptCodemode
 import me.rerere.ai.ui.withCodemodeExecution
-import me.rerere.rikkahub.data.ai.codemode.CodemodeTraceContext
 import me.rerere.rikkahub.data.ai.tools.WorkspaceAptToolCall
 
 internal suspend fun invokeToolRaw(
@@ -27,51 +30,75 @@ internal suspend fun invokeToolRaw(
 }
 
 /** A failed durable checkpoint must abort the generation, rather than become tool output. */
-internal class CodemodeCheckpointException(cause: Throwable) :
-    IllegalStateException("Failed to persist Codemode checkpoint", cause)
+internal class ToolCheckpointException(cause: Throwable) :
+    IllegalStateException("Failed to persist tool checkpoint", cause)
 
-private data class TraceCheckpoint(
-    val execution: CodemodeExecution,
-    val ack: CompletableDeferred<Unit> = CompletableDeferred(),
-)
+internal const val MAX_PARALLEL_TOOL_CALLS = 4
 
-/** Only the calling coroutine consumes progress; the executor cannot advance before its ack. */
-internal suspend fun invokeWithCodemodeCheckpoints(
-    execute: suspend () -> List<UIMessagePart>,
-    checkpoint: suspend (CodemodeExecution) -> Unit,
-): List<UIMessagePart> = coroutineScope {
-    val progress = Channel<TraceCheckpoint>(capacity = 1)
-    val invocation = async {
-        withContext(CodemodeTraceContext { execution ->
-            val event = TraceCheckpoint(execution)
-            progress.send(event)
-            event.ack.await()
-        }) {
-            execute()
+/** Mutating calls are barriers; only adjacent calls explicitly marked safe can overlap. */
+internal suspend fun executeToolCalls(
+    calls: List<UIMessagePart.Tool>,
+    canRunInParallel: (UIMessagePart.Tool) -> Boolean,
+    execute: suspend (UIMessagePart.Tool) -> UIMessagePart.Tool,
+    onCompleted: suspend (UIMessagePart.Tool) -> Unit,
+    onCancelled: suspend (List<UIMessagePart.Tool>) -> Unit = {},
+) {
+    var index = 0
+    while (index < calls.size) {
+        currentCoroutineContext().ensureActive()
+        val start = index++
+        if (!canRunInParallel(calls[start])) {
+            val result = execute(calls[start])
+            try {
+                onCompleted(result)
+            } catch (error: CancellationException) {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(2_000) { onCancelled(listOf(result)) }
+                }
+                throw error
+            }
+            continue
         }
-    }
-    try {
-        var result: List<UIMessagePart>? = null
-        while (result == null) {
-            select<Unit> {
-                progress.onReceive { event ->
-                    try {
-                        checkpoint(event.execution)
-                        event.ack.complete(Unit)
-                    } catch (error: Throwable) {
-                        val failure = if (error is kotlinx.coroutines.CancellationException ||
-                            error is CodemodeCheckpointException) error else CodemodeCheckpointException(error)
-                        event.ack.completeExceptionally(failure)
-                        throw failure
+        while (index < calls.size && index - start < MAX_PARALLEL_TOOL_CALLS &&
+            canRunInParallel(calls[index])) index++
+        val batch = calls.subList(start, index)
+        coroutineScope {
+            val results = Channel<Result<UIMessagePart.Tool>>(batch.size)
+            val workers = batch.map { call ->
+                launch(Dispatchers.IO) {
+                    val result = runCatching { execute(call) }
+                    // Keep finished results available even if cancellation arrives before collection.
+                    check(results.trySend(result).isSuccess)
+                }
+            }
+            var pending: UIMessagePart.Tool? = null
+            try {
+                repeat(batch.size) {
+                    val result = results.receive().getOrThrow()
+                    pending = result
+                    onCompleted(result)
+                    pending = null
+                }
+            } catch (error: CancellationException) {
+                withContext(NonCancellable) {
+                    workers.forEach { it.cancel() }
+                    workers.forEach { it.join() }
+                    val completed = buildList {
+                        pending?.let { add(it) }
+                        while (true) {
+                            val result = results.tryReceive().getOrNull() ?: break
+                            result.getOrNull()?.let { add(it) }
+                        }
+                    }
+                    if (completed.isNotEmpty()) {
+                        withTimeoutOrNull(2_000) { onCancelled(completed) }
                     }
                 }
-                invocation.onAwait { result = it }
+                throw error
+            } finally {
+                workers.forEach { it.cancel() }
             }
         }
-        checkNotNull(result)
-    } finally {
-        progress.cancel()
-        invocation.cancel()
     }
 }
 

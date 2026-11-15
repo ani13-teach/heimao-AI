@@ -65,7 +65,7 @@ class ClaudePromptCacheRequestTest {
         )
         buildRequest(ProviderSetting.Claude(promptCaching = true), prompt.toMessages(), params)
         assertEquals(
-            listOf(me.rerere.ai.provider.CacheBoundary.SYSTEM_END, me.rerere.ai.provider.CacheBoundary.MEMORY_END, me.rerere.ai.provider.CacheBoundary.HISTORY_END),
+            listOf(me.rerere.ai.provider.CacheBoundary.SYSTEM_END, me.rerere.ai.provider.CacheBoundary.MEMORY_END, me.rerere.ai.provider.CacheBoundary.HISTORY_END, me.rerere.ai.provider.CacheBoundary.CURRENT_END),
             snapshot!!.appliedBoundaries,
         )
         assertFalse(snapshot!!.cacheKeySent)
@@ -145,7 +145,7 @@ class ClaudePromptCacheRequestTest {
         assertEquals("ephemeral", systemCacheControl["type"]!!.jsonPrimitive.content)
         assertNull(systemCacheControl["ttl"])
 
-        // The first phase has only SYSTEM_END; tools are part of the same prefix.
+        // SYSTEM_END still covers tools and stable system; CURRENT_END is on the user message.
         // MEMORY_END and HISTORY_END are absent when their sections are absent.
         val tools = request["tools"]!!.jsonArray
         assertNull(tools.last().jsonObject["cache_control"])
@@ -237,9 +237,9 @@ class ClaudePromptCacheRequestTest {
         assertEquals("ephemeral", messageCacheControl["type"]!!.jsonPrimitive.content)
         assertEquals("1h", messageCacheControl["ttl"]!!.jsonPrimitive.content)
 
-        // No memory section was supplied, so messages contain only HISTORY_END.
+        // No memory section was supplied, so messages contain HISTORY_END and CURRENT_END.
         assertEquals(
-            1,
+            2,
             messagesJson.sumOf { message ->
                 message.jsonObject["content"]?.jsonArray?.count {
                     it.jsonObject.containsKey("cache_control")
@@ -280,7 +280,7 @@ class ClaudePromptCacheRequestTest {
 
         val latestUser = msgs.last { it.jsonObject["role"]?.jsonPrimitive?.content == "user" }
             .jsonObject
-        assertNull(latestUser["content"]!!.jsonArray.last().jsonObject["cache_control"])
+        assertNotNull(latestUser["content"]!!.jsonArray.last().jsonObject["cache_control"])
 
         val firstUser = msgs.first { it.jsonObject["role"]?.jsonPrimitive?.content == "user" }
             .jsonObject
@@ -325,7 +325,7 @@ class ClaudePromptCacheRequestTest {
         }.filter { it.jsonObject.containsKey("cache_control") }
         assertEquals("old answer", cachedBlocks[0].jsonObject["text"]?.jsonPrimitive?.content)
         assertEquals("memory", cachedBlocks[1].jsonObject["text"]?.jsonPrimitive?.content)
-        assertNull(messages.last().jsonObject["content"]!!.jsonArray.last().jsonObject["cache_control"])
+        assertNotNull(messages.last().jsonObject["content"]!!.jsonArray.last().jsonObject["cache_control"])
     }
 
     @Test
@@ -358,7 +358,7 @@ class ClaudePromptCacheRequestTest {
                 it.jsonObject.containsKey("cache_control")
             }
         }
-        assertEquals(0, messageControls)
+        assertEquals(1, messageControls)
     }
 
     @Test
@@ -389,7 +389,7 @@ class ClaudePromptCacheRequestTest {
             .jsonObject["cache_control"])
         assertNull(blocks.first { it.jsonObject["type"]?.jsonPrimitive?.content == "thinking" }
             .jsonObject["cache_control"])
-        assertEquals(1, blocks.count { it.jsonObject.containsKey("cache_control") })
+        assertEquals(2, blocks.count { it.jsonObject.containsKey("cache_control") })
     }
 
     @Test
@@ -414,7 +414,7 @@ class ClaudePromptCacheRequestTest {
         val blocks = request["messages"]!!.jsonArray.flatMap {
             it.jsonObject["content"]!!.jsonArray
         }
-        assertEquals(0, blocks.count { it.jsonObject.containsKey("cache_control") })
+        assertEquals(1, blocks.count { it.jsonObject.containsKey("cache_control") })
         assertEquals(
             "thinking only",
             blocks.first { it.jsonObject["type"]?.jsonPrimitive?.content == "thinking" }
@@ -467,7 +467,7 @@ class ClaudePromptCacheRequestTest {
     }
 
     @Test
-    fun `Claude renders tools system Base Patch and messages with exactly three boundaries`() {
+    fun `Claude renders tools system Base Patch and messages with exactly four boundaries`() {
         val prompt = LogicalPrompt(
             system = listOf(UIMessage.system("stable system")),
             history = listOf(
@@ -528,7 +528,7 @@ class ClaudePromptCacheRequestTest {
             .single { it.jsonObject["text"]?.jsonPrimitive?.content == "old answer" }
         assertNotNull(oldAnswer.jsonObject["cache_control"])
         assertEquals(
-            3,
+            4,
             system.count { it.jsonObject.containsKey("cache_control") } +
                 tools.count { it.jsonObject.containsKey("cache_control") } +
                 messages.sumOf { message ->
@@ -540,7 +540,7 @@ class ClaudePromptCacheRequestTest {
     }
 
     @Test
-    fun `promptCaching=true with only one user message should not add cache_control to messages`() {
+    fun `promptCaching=true with only one user message adds current boundary`() {
         val providerSetting = ProviderSetting.Claude(promptCaching = true)
         val messages = listOf(
             UIMessage.system("system prompt"),
@@ -554,12 +554,8 @@ class ClaudePromptCacheRequestTest {
         val request = buildRequest(providerSetting, messages, params)
         val msgs = request["messages"]!!.jsonArray
 
-        // Only one user message, so no cache_control on messages
-        msgs.forEach { msg ->
-            val content = msg.jsonObject["content"]?.jsonArray
-            content?.forEach { block ->
-                assertNull(block.jsonObject["cache_control"])
-            }
-        }
+        val content = msgs.single().jsonObject["content"]!!.jsonArray
+        assertEquals(1, content.count { it.jsonObject.containsKey("cache_control") })
+        assertNotNull(content.last().jsonObject["cache_control"])
     }
 }

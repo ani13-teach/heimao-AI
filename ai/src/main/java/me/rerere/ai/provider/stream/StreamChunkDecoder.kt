@@ -10,7 +10,7 @@ interface StreamChunkDecoder {
     /** 将单个原始 SSE 事件转换为通用流事件。解析失败时直接抛出异常。 */
     fun accept(event: SseEvent): DecodeResult
 
-    /** SSE 正常关闭时收尾。实现必须保证该方法及显式终止事件产生的 Finish 幂等。 */
+    /** 连接关闭时校验协议已结束，再收尾；提前关闭应抛出 IOException。Finish 必须幂等。 */
     fun onClosed(): List<StreamChunk>
 }
 

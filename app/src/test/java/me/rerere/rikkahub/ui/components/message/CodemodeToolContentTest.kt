@@ -7,6 +7,7 @@ import me.rerere.ai.ui.CodemodeExecution
 import me.rerere.ai.ui.CodemodeOperation
 import me.rerere.ai.ui.CodemodeStatus
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.codemodeExecution
 import me.rerere.ai.ui.withCodemodeExecution
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -61,8 +62,43 @@ class CodemodeToolContentTest {
         )))
         assertTrue(markdown.contains("失败 · 2 项操作"))
         assertTrue(markdown.indexOf("1. write · 成功") < markdown.indexOf("2. shell · 失败"))
-        listOf("/workspace/output.txt", "written", "false", "exit 1", "script stopped", "结果已截断")
+        listOf("/workspace/output.txt", "written", "false", "exit 1", "script stopped", "历史记录不完整")
             .forEach { assertTrue(markdown.contains(it)) }
+    }
+
+    @Test
+    fun `preview omission and tool output truncation survive saving with distinct labels`() {
+        val cases = listOf(
+            Triple(true, false, "预览已省略部分内容"),
+            Triple(false, true, "工具返回的输出已截断"),
+            Triple(true, true, "预览已省略部分内容；工具返回的输出已截断"),
+        )
+        for ((preview, output, expected) in cases) {
+            val operation = CodemodeOperation(
+                id = "read", toolName = "workspace_read_file", arguments = JsonPrimitive("path"),
+                startedAt = 1, truncated = true, previewTruncated = preview, toolOutputTruncated = output,
+            )
+            val saved = tool.withCodemodeExecution(CodemodeExecution(startedAt = 1, operations = listOf(operation)))
+            val restored = requireNotNull(saved.codemodeExecution).operations.single()
+            assertEquals(operation, restored)
+            assertEquals(expected, restored.truncationNotice())
+            assertTrue(requireNotNull(formatCodemodeToolMarkdown(saved)).contains(expected))
+        }
+        assertNull(CodemodeOperation("read", "workspace_read_file", JsonPrimitive("path"), 1).truncationNotice())
+    }
+
+    @Test
+    fun `legacy truncation records remain readable without guessing cause`() {
+        val saved = tool.copy(metadata = buildJsonObject {
+            put("codemodeExecution", kotlinx.serialization.json.Json.parseToJsonElement("""
+                {"startedAt":1,"operations":[{"id":"read","toolName":"workspace_read_file",
+                "arguments":{},"startedAt":1,"truncated":true}]}
+            """.trimIndent()))
+        })
+        val operation = requireNotNull(saved.codemodeExecution).operations.single()
+        assertFalse(operation.previewTruncated)
+        assertFalse(operation.toolOutputTruncated)
+        assertEquals("历史记录不完整", operation.truncationNotice())
     }
 
     @Test

@@ -7,8 +7,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.validationError
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.ai.mcp.McpManager
+import kotlin.uuid.Uuid
 
 class SettingVM(
     private val settingsStore: SettingsStore,
@@ -27,6 +29,7 @@ class SettingVM(
                     customThemes = settings.customThemes,
                     displaySetting = settings.displaySetting,
                     autoRetryEnabled = settings.autoRetryEnabled,
+                    autoRetryResumeEnabled = settings.autoRetryResumeEnabled,
                     autoRetryIntervalSeconds = settings.autoRetryIntervalSeconds,
                     autoRetryMaxDurationMinutes = settings.autoRetryMaxDurationMinutes,
                     autoRetryMaxAttempts = settings.autoRetryMaxAttempts,
@@ -60,6 +63,46 @@ class SettingVM(
                     searchServiceSelected = settings.searchServiceSelected,
                     mcpServers = settings.mcpServers,
                 )
+            }
+        }
+    }
+
+    fun saveAggregateModel(model: me.rerere.rikkahub.data.datastore.AggregateModel) {
+        viewModelScope.launch {
+            settingsStore.transformLatest { current ->
+                require(model.validationError(current) == null) { model.validationError(current).orEmpty() }
+                current.copy(aggregateModels = if (current.aggregateModels.any { it.id == model.id }) {
+                    current.aggregateModels.map { if (it.id == model.id) model else it }
+                } else current.aggregateModels + model)
+            }
+        }
+    }
+
+    fun deleteAggregateModel(id: Uuid) {
+        viewModelScope.launch {
+            settingsStore.transformLatest { current ->
+                current.copy(aggregateModels = current.aggregateModels.filterNot { it.id == id })
+            }
+        }
+    }
+
+    fun updateImageModel(modelId: Uuid) {
+        viewModelScope.launch {
+            settingsStore.transformLatest { it.copy(imageGenerationModelId = modelId) }
+        }
+    }
+
+    fun updateImageCapabilities(modelId: Uuid, edit: Boolean? = null, multipleReferences: Boolean? = null) {
+        viewModelScope.launch {
+            settingsStore.transformLatest { current ->
+                current.copy(providers = current.providers.map { provider ->
+                    provider.copyProvider(models = provider.models.map { model ->
+                        if (model.id == modelId) model.copy(
+                            imageEditSupported = edit ?: model.imageEditSupported,
+                            imageMultipleReferencesSupported = multipleReferences ?: model.imageMultipleReferencesSupported,
+                        ) else model
+                    })
+                })
             }
         }
     }

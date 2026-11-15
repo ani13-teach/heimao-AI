@@ -12,21 +12,21 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.log.ChatLogEntry
-import me.rerere.rikkahub.data.log.ChatLogLevel
+import me.rerere.rikkahub.data.log.ChatLogCategory
 import me.rerere.rikkahub.data.log.ChatLogStore
 
 class ChatLogVM(
     private val chatLogStore: ChatLogStore,
     private val settingsStore: SettingsStore,
 ) : ViewModel() {
-    val level: StateFlow<ChatLogLevel> = settingsStore.settingsFlow
-        .map { it.chatLogLevel }
+    val categories: StateFlow<Set<ChatLogCategory>> = settingsStore.settingsFlow
+        .map { it.chatLogCategories }
         .distinctUntilChanged()
         // 初值直接取当前设置，免得进页面先闪一下默认值。
         .stateIn(
             viewModelScope,
             SharingStarted.Eagerly,
-            settingsStore.settingsFlow.value.chatLogLevel,
+            settingsStore.settingsFlow.value.chatLogCategories,
         )
 
     private val _entries = MutableStateFlow<List<ChatLogEntry>>(emptyList())
@@ -42,9 +42,17 @@ class ChatLogVM(
         }
     }
 
-    fun setLevel(level: ChatLogLevel) {
+    suspend fun exportCacheDiagnostics(versionName: String, versionCode: Int): String =
+        chatLogStore.exportCacheDiagnostics(versionName, versionCode)
+
+    fun setCategory(category: ChatLogCategory, enabled: Boolean) {
         viewModelScope.launch {
-            settingsStore.transformLatest { it.copy(chatLogLevel = level) }
+            settingsStore.transformLatest { settings ->
+                settings.copy(
+                    chatLogCategories = if (enabled) settings.chatLogCategories + category
+                    else settings.chatLogCategories - category,
+                )
+            }
         }
     }
 

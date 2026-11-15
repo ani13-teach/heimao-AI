@@ -23,6 +23,7 @@ class GooglePromptCacheRequestTest {
             history = listOf(UIMessage.user("history")),
             transientContext = listOf(UIMessage.user("retrieval")),
             memory = listOf(UIMessage.system("memory")),
+            memoryDelta = listOf(UIMessage.user("memory patch")),
             claudeMemoryCacheBlocks = listOf(ClaudeMemoryCacheBlock("claude base")),
             claudeMemoryDelta = listOf(UIMessage.user("claude patch")),
             latestUser = UIMessage.user("latest"),
@@ -51,6 +52,6 @@ class GooglePromptCacheRequestTest {
                 part.jsonObject["text"]?.jsonPrimitive?.content
             }
         }
-        assertEquals(listOf("memory", "history", "retrieval", "latest"), texts)
+        assertEquals(listOf("memory", "history", "retrieval", "memory patch", "latest"), texts)
     }
 }

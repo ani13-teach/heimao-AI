@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.workspace.python
 
 import androidx.test.platform.app.InstrumentationRegistry
+import me.rerere.rikkahub.BuildConfig
 import me.rerere.workspace.WorkspaceShellContext
 import org.junit.After
 import org.junit.Assert.*
@@ -34,6 +35,12 @@ class AndroidWorkspacePythonExecutorTest {
 
     private fun run(code: String, timeout: Long = 120_000) =
         executor.execute(shell, listOf("-c", code), null, timeout)
+
+    @Test fun pythonVersionMatchesBuildMachine() {
+        val result = run("import platform; print(platform.python_version())")
+        assertEquals(result.stderr, 0, result.exitCode)
+        assertEquals(BuildConfig.PYTHON_VERSION + "\n", result.stdout)
+    }
 
     @Test fun scientificLibrariesExcelAndChinesePlot() {
         val result = run("""

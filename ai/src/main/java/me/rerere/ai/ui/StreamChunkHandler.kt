@@ -5,11 +5,11 @@ import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
-import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.merge
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.util.json
+import java.util.UUID
 import kotlin.time.Clock
 
 /**
@@ -54,7 +54,12 @@ import kotlin.time.Clock
  * 该类保存着一次响应流的合并状态，不是无状态转换器。每条并发响应流都必须使用独立实例，且
  * 事件应按 Provider 产生的顺序交给同一实例处理。
  */
-class StreamChunkHandler(private val model: Model? = null) {
+class StreamChunkHandler(
+    private val model: Model? = null,
+    private var continueLastText: Boolean = false,
+) {
+    private val callGroupId = UUID.randomUUID().toString()
+    private var started = false
     // Map 的值是对应 part 在当前助手消息 parts 列表中的下标。
     private val textPartIndexes = mutableMapOf<String, Int>()
     private val reasoningPartIndexes = mutableMapOf<String, Int>()
@@ -74,7 +79,9 @@ class StreamChunkHandler(private val model: Model? = null) {
         } else {
             messages
         }
-        val updatedMessage = append(targetMessages.last(), chunk)
+        val target = if (started) targetMessages.last() else targetMessages.last().copy(usage = null)
+        started = true
+        val updatedMessage = append(target, chunk)
         return targetMessages.dropLast(1) + updatedMessage
     }
 
@@ -82,17 +89,13 @@ class StreamChunkHandler(private val model: Model? = null) {
         when (chunk) {
             is StreamChunk.TextStart -> {
                 if (chunk.id in textPartIndexes) this
-                else copy(parts = parts + UIMessagePart.Text("")).also {
-                    textPartIndexes[chunk.id] = parts.size
-                }
+                else startTextPart(chunk.id, "")
             }
             is StreamChunk.TextDelta -> {
                 val index = textPartIndexes[chunk.id]
                 // 容忍 Provider 未发送 Start：首次收到 Delta 时直接创建对应 part。
                 if (index == null || parts.getOrNull(index) !is UIMessagePart.Text) {
-                    copy(parts = parts + UIMessagePart.Text(chunk.text)).also {
-                        textPartIndexes[chunk.id] = parts.size
-                    }
+                    startTextPart(chunk.id, chunk.text)
                 } else {
                     copy(parts = parts.toMutableList().apply {
                         val text = get(index) as UIMessagePart.Text
@@ -154,6 +157,7 @@ class StreamChunkHandler(private val model: Model? = null) {
                     toolName = chunk.toolName,
                     input = "",
                     metadata = chunk.metadata,
+                    callGroupId = callGroupId,
                 ))
             }
 
@@ -297,6 +301,19 @@ class StreamChunkHandler(private val model: Model? = null) {
         }
     }
 
+    private fun UIMessage.startTextPart(id: String, text: String): UIMessage {
+        val tail = parts.lastOrNull()
+        val appendToTail = continueLastText && tail is UIMessagePart.Text
+        continueLastText = false
+        return if (appendToTail) {
+            textPartIndexes[id] = parts.lastIndex
+            copy(parts = parts.dropLast(1) + tail.copy(text = tail.text + text))
+        } else {
+            textPartIndexes[id] = parts.size
+            copy(parts = parts + UIMessagePart.Text(text))
+        }
+    }
+
     private fun UIMessage.updateServerTool(
         id: String,
         transform: (UIMessagePart.ServerTool) -> UIMessagePart.ServerTool,
@@ -320,7 +337,11 @@ fun List<UIMessage>.handleTextGenerationResult(
     model: Model? = null,
 ): List<UIMessage> {
     require(isNotEmpty()) { "messages must not be empty" }
+    val callGroupId = UUID.randomUUID().toString()
     val incoming = result.message.copy(
+        parts = result.message.parts.map { part ->
+            if (part is UIMessagePart.Tool) part.copy(callGroupId = part.callGroupId ?: callGroupId) else part
+        },
         modelId = model?.id,
         usage = result.usage,
         finishedAt = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()),
@@ -330,7 +351,7 @@ fun List<UIMessage>.handleTextGenerationResult(
     } else {
         dropLast(1) + last().appendMessage(incoming).copy(
             modelId = model?.id ?: last().modelId,
-            usage = last().usage.merge(result.usage ?: TokenUsage()),
+            usage = result.usage,
             finishedAt = incoming.finishedAt,
         ).finishReasoning()
     }

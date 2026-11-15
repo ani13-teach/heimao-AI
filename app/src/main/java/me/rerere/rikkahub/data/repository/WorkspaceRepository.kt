@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import me.rerere.rikkahub.data.workspace.WorkspaceReadWriteLock
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.db.dao.WorkspaceAuditDAO
 import me.rerere.rikkahub.data.db.dao.WorkspaceAptPlanDAO
@@ -57,6 +59,7 @@ import me.rerere.workspace.RootfsInstaller
 import me.rerere.workspace.RootfsInstallResult
 import me.rerere.workspace.WorkspaceCommandResult
 import me.rerere.workspace.WorkspaceFileEntry
+import me.rerere.workspace.WorkspaceImportDocument
 import me.rerere.workspace.WorkspaceManager
 import me.rerere.workspace.WorkspaceProcessTerminationException
 import me.rerere.workspace.WorkspaceShellAccessMode
@@ -85,7 +88,7 @@ class WorkspaceRepository(
         me.rerere.workspace.RootfsPatchOptions()
     },
 ) : WorkspaceAptExecutor {
-    private val rootfsOperationLocks = ConcurrentHashMap<String, Mutex>()
+    private val rootfsOperationLocks = ConcurrentHashMap<String, WorkspaceReadWriteLock>()
 
     /**
      * RUN leases that must stay held because their process could not be confirmed dead, keyed by
@@ -563,11 +566,27 @@ class WorkspaceRepository(
         }
     }
 
+    suspend fun importDirectory(
+        id: String,
+        area: WorkspaceStorageArea,
+        destinationPath: String,
+        source: WorkspaceImportDocument,
+    ): WorkspaceFileEntry = withStorageAreaLock(id, area) {
+        withContext(Dispatchers.IO) {
+            val workspace = dao.getById(id) ?: error("Workspace not found: $id")
+            manager.ensureWorkspaceFiles(workspace.root)
+            val importContext = currentCoroutineContext()
+            manager.importDirectory(workspace.root, destinationPath, area, source) {
+                importContext.ensureActive()
+            }
+        }
+    }
+
     suspend fun fileSize(
         id: String,
         area: WorkspaceStorageArea,
         path: String,
-    ): Long = withStorageAreaLock(id, area) {
+    ): Long = withStorageAreaLock(id, area, readOnly = true) {
         withContext(Dispatchers.IO) {
             val workspace = dao.getById(id) ?: error("Workspace not found: $id")
             manager.fileSize(workspace.root, path, area)
@@ -579,7 +598,7 @@ class WorkspaceRepository(
         area: WorkspaceStorageArea,
         path: String,
         outputStream: OutputStream,
-    ) = withStorageAreaLock(id, area) {
+    ) = withStorageAreaLock(id, area, readOnly = true) {
         withContext(Dispatchers.IO) {
             val workspace = dao.getById(id) ?: error("Workspace not found: $id")
             manager.exportFile(workspace.root, path, area, outputStream)
@@ -1224,6 +1243,7 @@ class WorkspaceRepository(
     private suspend fun <T> withStorageAreaLock(
         id: String,
         area: WorkspaceStorageArea,
+        readOnly: Boolean = false,
         block: suspend () -> T,
     ): T = acquireWorkspaceLease(
         id = id,
@@ -1232,11 +1252,12 @@ class WorkspaceRepository(
         // takes the shared gate. A files-area operation cannot observe that swap.
         environmentAware = area == WorkspaceStorageArea.LINUX,
     ).use {
-        rootfsOperationLock(id).withLock { block() }
+        val lock = rootfsOperationLock(id)
+        if (readOnly) lock.withReadLock { block() } else lock.withLock { block() }
     }
 
-    private fun rootfsOperationLock(id: String): Mutex =
-        rootfsOperationLocks.computeIfAbsent(id) { Mutex() }
+    private fun rootfsOperationLock(id: String): WorkspaceReadWriteLock =
+        rootfsOperationLocks.computeIfAbsent(id) { WorkspaceReadWriteLock() }
 
     private suspend fun <T> withWorkspaceRuntimeLease(
         id: String,
@@ -1331,7 +1352,7 @@ class WorkspaceRepository(
                 operationLock.unlock()
             }
         }
-        return operationLock.withLock {
+        return operationLock.withReadLock {
             acquireWorkspaceLeaseWhileLocked(
                 id,
                 exclusive,

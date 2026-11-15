@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastFilter
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dokar.sonner.ToastType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.BuiltInTools
@@ -386,15 +387,22 @@ private fun ModelList(
     onUpdateProvider: (ProviderSetting) -> Unit
 ) {
     val providerManager = koinInject<ProviderManager>()
+    val toaster = LocalToaster.current
+    val context = LocalContext.current
     val modelList by produceState(emptyList(), providerSetting) {
-        runCatching {
-            println("loading models...")
+        value = emptyList()
+        try {
             value = providerManager.getProviderByType(providerSetting)
                 .listModels(providerSetting)
                 .sortedBy { it.modelId }
                 .toList()
-        }.onFailure {
-            it.printStackTrace()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            toaster.show(
+                context.getString(R.string.setting_provider_page_scan_error, e.message ?: e.javaClass.simpleName),
+                type = ToastType.Error
+            )
         }
     }
     var expanded by rememberSaveable { mutableStateOf(true) }

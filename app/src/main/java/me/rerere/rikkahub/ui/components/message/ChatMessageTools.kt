@@ -53,6 +53,10 @@ import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.tools.IMAGE_RETRY_ACTION
+import me.rerere.rikkahub.data.ai.tools.canRetryChatImage
+import me.rerere.rikkahub.data.ai.tools.chatImageTask
+import me.rerere.rikkahub.data.ai.tools.isChatImageTool
 import me.rerere.rikkahub.data.db.entity.WorkspaceAptPlanEntity
 import me.rerere.rikkahub.data.workspace.WorkspaceAptPlanService
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIContext
@@ -229,6 +233,11 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
             {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     renderer.Summary(context)
+                    if (!loading && tool.canRetryChatImage() && onToolApproval != null) {
+                        TextButton(onClick = { onToolApproval(tool.toolCallId, true, IMAGE_RETRY_ACTION) }) {
+                            Text(if (tool.chatImageTask?.images?.isNotEmpty() == true) "重试剩余图片" else "重试生图")
+                        }
+                    }
                     if (isPending && isAptExecution) {
                         Text(
                             text = aptDetails.takeIf { it.isNotEmpty() }?.joinToString("\n")
@@ -246,7 +255,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                                     model = image.url,
                                     contentDescription = null,
                                     modifier = Modifier
-                                        .height(64.dp)
+                                        .height(if (isChatImageTool(tool.toolName)) 180.dp else 64.dp)
                                         .wrapContentWidth(),
                                 )
                             }

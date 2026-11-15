@@ -3,6 +3,27 @@ plugins {
     id 'com.chaquo.python' version '17.1.0'
 }
 
+def sourceRoot = file('../..')
+def pythonRuntimeVersion = new File(sourceRoot, '.python-version').text.trim()
+if (!com.chaquo.python.internal.Common.PYTHON_VERSIONS.containsKey(pythonRuntimeVersion)) {
+    throw new GradleException("Chaquopy does not provide Python $pythonRuntimeVersion")
+}
+def pythonLocalProperties = new Properties()
+def pythonLocalFile = new File(sourceRoot, 'local.properties')
+if (pythonLocalFile.exists()) {
+    pythonLocalFile.withInputStream { pythonLocalProperties.load(it) }
+}
+def pythonCommand = providers.gradleProperty('buildPython')
+    .orElse(providers.environmentVariable('HEIMAO_BUILD_PYTHON'))
+    .getOrElse(pythonLocalProperties.getProperty('python.executable', 'python'))
+def pythonInfo = providers.exec {
+    commandLine pythonCommand, '-c',
+        'import platform, sys; print(platform.python_version()); print(sys.executable)'
+}.standardOutput.asText.get().trim().readLines()
+if (pythonInfo.first() != pythonRuntimeVersion) {
+    throw new GradleException("Build Python ${pythonInfo.first()} must match bundled Python $pythonRuntimeVersion")
+}
+
 android {
     namespace 'me.rerere.workspace.pythonprobe'
     compileSdk 37
@@ -10,11 +31,13 @@ android {
         applicationId 'me.rerere.workspace.pythonprobe'
         minSdk 26
         targetSdk 37
-        versionCode 1
-        versionName '1.0'
+        versionCode 2
+        versionName '1.1'
+        buildConfigField 'String', 'PYTHON_VERSION', '"' + pythonRuntimeVersion + '"'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
+    buildFeatures { buildConfig = true }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -28,16 +51,18 @@ dependencies {
 
 chaquopy {
     defaultConfig {
-        version = '3.13'
-        buildPython('python')
+        version = pythonRuntimeVersion.substring(0, pythonRuntimeVersion.lastIndexOf('.'))
+        buildPython(pythonInfo[1])
+        pyc {
+            src = true
+            pip = true
+            stdlib = true
+        }
         pip {
             options '--index-url', 'https://pypi.tuna.tsinghua.edu.cn/simple',
                     '--extra-index-url', 'https://chaquo.com/pypi-13.1',
                     '--retries', '0', '--timeout', '45', '--only-binary', ':all:', '--verbose'
-            install 'numpy'
-            install 'pandas'
-            install 'matplotlib'
-            install 'openpyxl'
+            install '-r', new File(sourceRoot, 'app/requirements.txt').absolutePath
         }
     }
 }

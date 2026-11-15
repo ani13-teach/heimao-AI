@@ -32,6 +32,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import me.rerere.ai.core.MessageRole
@@ -57,15 +59,19 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.GenerationChunk
 import me.rerere.rikkahub.data.ai.GenerationHandler
 import me.rerere.rikkahub.data.ai.cancelRunningCodemode
-import me.rerere.rikkahub.data.ai.codemode.WorkspaceCodemodeRuntime
-import me.rerere.rikkahub.data.ai.codemode.createWorkspaceCodemodeTool
 import me.rerere.rikkahub.data.ai.titleModelCandidates
 import me.rerere.rikkahub.data.ai.suggestionModelCandidates
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.runWithModelFallback
 import me.rerere.rikkahub.data.ai.toRetryPolicy
 import me.rerere.rikkahub.data.ai.tools.createConversationTools
-import me.rerere.rikkahub.data.ai.tools.createContextTools
+import me.rerere.rikkahub.data.ai.tools.IMAGE_RETRY_ACTION
+import me.rerere.rikkahub.data.ai.tools.arguments
+import me.rerere.rikkahub.data.ai.tools.canRetryChatImage
+import me.rerere.rikkahub.data.ai.tools.chatImageTask
+import me.rerere.rikkahub.data.ai.tools.chatImageRetryRequest
+import me.rerere.rikkahub.data.ai.tools.withChatImageTask
+import me.rerere.rikkahub.data.ai.tools.finishChatImageTask
 import me.rerere.rikkahub.data.ai.activeContextBlocks
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.ai.tools.createSearchTools
@@ -86,6 +92,10 @@ import me.rerere.rikkahub.data.db.dao.MessageNodeContentVersion
 import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.ai.aggregateRetryRange
+import me.rerere.rikkahub.data.ai.aggregateCandidates
+import me.rerere.rikkahub.data.ai.runWithAggregateModels
+import me.rerere.rikkahub.data.datastore.aggregateModel
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getAssistantById
@@ -679,7 +689,8 @@ class ChatService(
     fun regenerateAtMessage(
         conversationId: Uuid,
         message: UIMessage,
-        regenerateAssistantMsg: Boolean = true
+        regenerateAssistantMsg: Boolean = true,
+        useNextAggregateModel: Boolean = false,
     ) {
         val session = getOrCreateSession(conversationId)
         session.getJob()?.cancel()
@@ -704,7 +715,14 @@ class ChatService(
                     if (regenerateAssistantMsg) {
                         val node = conversation.getMessageNodeByMessage(message)
                         val nodeIndex = conversation.messageNodes.indexOf(node)
-                        handleMessageComplete(conversationId, messageRange = 0..<nodeIndex)
+                        val aggregateId = if (useNextAggregateModel) message.aggregateModelId else null
+                        val nextModelId = if (useNextAggregateModel) message.aggregateNextModelId else null
+                        if (useNextAggregateModel) check(aggregateId != null && nextModelId != null) { "没有可用的下一个模型" }
+                        val range = if (useNextAggregateModel) aggregateRetryRange(conversation, message) else 0..<nodeIndex
+                        handleMessageComplete(
+                            conversationId, messageRange = range,
+                            selectedModelId = aggregateId, aggregateStartModelId = nextModelId,
+                        )
                     } else {
                         saveConversation(conversationId, conversation)
                     }
@@ -746,6 +764,10 @@ class ChatService(
         answer: String?,
     ) {
         if (conversationId in deletedConversations || sessions[conversationId] !== session) return
+        if (approved && reason == IMAGE_RETRY_ACTION && answer == null) {
+            retryChatImageLocked(session, conversationId, toolCallId)
+            return
+        }
         if (session.state.value.currentMessages.flatMap { it.getTools() }
                 .none { it.toolCallId == toolCallId && it.isPending }
         ) return
@@ -838,6 +860,53 @@ class ChatService(
             }
         }
 
+        if (session.setJob(job)) job.start()
+        job.join()
+    }
+
+    private suspend fun retryChatImageLocked(session: ConversationSession, conversationId: Uuid, toolCallId: String) {
+        if (session.getJob()?.isCompleted == false) return
+        val job = launchGenerationJob(conversationId = conversationId) {
+            try {
+                session.awaitInitialized()
+                requireConversationAvailable(conversationId)
+                val conversation = session.state.value
+                val tools = conversation.currentMessages.flatMap { it.getTools() }
+                val original = tools.singleOrNull { it.toolCallId == toolCallId && it.canRetryChatImage() }
+                    ?: return@launchGenerationJob
+                if (tools.any { it.metadata?.get("chat_image_retry")?.jsonPrimitive?.contentOrNull == toolCallId }) {
+                    return@launchGenerationJob
+                }
+                val request = original.chatImageRetryRequest() ?: return@launchGenerationJob
+                val retry = UIMessagePart.Tool(
+                    toolCallId = Uuid.random().toString(),
+                    toolName = if (request.referenceIds.isEmpty()) "generate_image" else "edit_image",
+                    input = request.arguments().toString(),
+                    approvalState = ToolApprovalState.Approved,
+                    metadata = buildJsonObject { put("chat_image_retry", toolCallId) },
+                )
+                val nodes = conversation.messageNodes.map { node ->
+                    node.copy(messages = node.messages.map { message ->
+                        message.copy(parts = message.parts.map { part ->
+                            if (part is UIMessagePart.Tool && part.toolCallId == toolCallId) {
+                                val stopped = part.finishChatImageTask("interrupted", "上次生图已中断，结果尚未确认")
+                                stopped.chatImageTask?.let { stopped.withChatImageTask(it.copy(retryCallId = retry.toolCallId)) } ?: stopped
+                            } else part
+                        })
+                    })
+                }
+                mutateConversation(conversationId, conversation.assistantId) { current ->
+                    check(current.messageNodes == conversation.messageNodes) { "聊天内容已变化，请重新选择需要重试的图片" }
+                    current.copy(messageNodes = nodes + UIMessage.assistant("").copy(parts = listOf(retry)).toMessageNode())
+                }
+                handleMessageComplete(conversationId)
+                _generationDoneFlow.emit(conversationId)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                session.messageQueue.pause()
+                addError(error, conversationId)
+            }
+        }
         if (session.setJob(job)) job.start()
         job.join()
     }
@@ -963,6 +1032,16 @@ class ChatService(
         settings: me.rerere.rikkahub.data.datastore.Settings,
         processingStatus: MutableStateFlow<String?>,
     ): String {
+        val aggregate = settings.aggregateModel(model.id)
+        if (aggregate != null) {
+            val plan = aggregateCandidates(aggregate, settings, emptyList(), needsTools = false)
+            return runWithAggregateModels(
+                candidates = plan.models, skipped = plan.skipped, outputStarted = { false },
+                label = { candidate -> "${candidate.findProvider(settings.providers)?.name} / ${candidate.modelId}" },
+            ) { candidate ->
+                reduceSummarySource(source, assistant, candidate, settings.copy(autoRetryEnabled = false), processingStatus)
+            }
+        }
         val provider = model.findProvider(settings.providers)
             ?: error("Provider not found")
         val providerHandler = providerManager.getProviderByType(provider)
@@ -1047,7 +1126,9 @@ class ChatService(
 
     private suspend fun handleMessageComplete(
         conversationId: Uuid,
-        messageRange: ClosedRange<Int>? = null
+        messageRange: ClosedRange<Int>? = null,
+        selectedModelId: Uuid? = null,
+        aggregateStartModelId: Uuid? = null,
     ) {
         val settings = settingsStore.settingsFlow.first()
         requireConversationAvailable(conversationId)
@@ -1058,16 +1139,20 @@ class ChatService(
         )
         val assistant = settings.getAssistantById(initialConversation.assistantId)
             ?: error("Conversation assistant not found")
-        val model = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
+        val continuationAggregateId = initialConversation.currentMessages.lastOrNull()
+            ?.takeIf { messageRange == null && it.role == MessageRole.ASSISTANT && it.getTools().isNotEmpty() }
+            ?.aggregateModelId
+        val model = settings.findModelById(selectedModelId ?: continuationAggregateId ?: assistant.chatModelId ?: settings.chatModelId)
         val senderName = if (assistant.useAssistantAvatar) {
             assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
         } else {
             model?.displayName ?: assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
         }
         if (model == null) {
-            // 生成未开始（模型不可用）：与失败/取消路径一致地取消 Live Update 通知
-            // （null preview 不发送完成通知），不记录错误、不进入生成流程。
             appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            addError(IllegalStateException("所选模型已失效，请重新选择模型"), conversationId,
+                title = context.getString(R.string.error_title_generation))
+            sessions[conversationId]?.messageQueue?.pause()
             return
         }
         val useExternalWebSearch = shouldUseExternalWebSearch(assistant, model)
@@ -1114,19 +1199,15 @@ class ChatService(
                 assistantId = assistant.id.toString(),
                 conversationId = conversationId.toString(),
             )
-            val workspaceCodemodeTool = if (
-                assistant.enableWorkspaceCodemode && workspaceTools.isNotEmpty() &&
-                WorkspaceCodemodeRuntime.isAvailable()
-            ) createWorkspaceCodemodeTool(workspaceTools) else null
             check(conversation.assistantId == assistant.id) { "Conversation owner changed before generation" }
             var request = GenerationMessageSnapshot.capture(conversation, messageRange)
             var generatedMessageIds = emptySet<Uuid>()
             val generationContext = currentCoroutineContext()
             val publishMessages: suspend (List<UIMessage>, Boolean) -> Unit = { messages, persist ->
-                generationContext.ensureActive()
+                if (persist) currentCoroutineContext().ensureActive() else generationContext.ensureActive()
                 workspaceAccessGate.withAssistantMutation(assistant.id.toString()) {
                     conversationMoveLocks.computeIfAbsent(conversationId) { Mutex() }.withLock {
-                        generationContext.ensureActive()
+                        if (persist) currentCoroutineContext().ensureActive() else generationContext.ensureActive()
                         requireConversationAvailable(conversationId)
                         request = commitGenerationMessages(
                             state = session.state,
@@ -1143,17 +1224,6 @@ class ChatService(
             }
             val persistCheckpoint: suspend (List<UIMessage>) -> Unit = { publishMessages(it, true) }
             val currentBlocks = contextBlockRepo.getBlocks(conversationId)
-            val contextTools = if (ModelAbility.TOOL in model.abilities) createContextTools(
-                assistantId = assistant.id,
-                conversationId = conversationId,
-                loadConversation = {
-                    val persisted = conversationRepo.getConversationById(conversationId)
-                    val latest = sessions[conversationId]?.state?.value
-                    if (persisted?.assistantId != assistant.id || latest?.assistantId != assistant.id) null
-                    else latest
-                },
-                loadBlocks = { contextBlockRepo.getBlocks(conversationId) },
-            ) else emptyList()
             val commitContextBlocks: suspend (List<UIMessage>, List<ContextBlock>) -> Unit = { originals, usedBlocks ->
                 generationContext.ensureActive()
                 workspaceAccessGate.withAssistantMutation(assistant.id.toString()) {
@@ -1190,6 +1260,7 @@ class ChatService(
             generationHandler.generateText(
                 settings = settings,
                 model = model,
+                aggregateStartModelId = aggregateStartModelId,
                 processingStatus = session.processingStatus,
                 messages = request.input,
                 additionalContextMessages = summaryContext
@@ -1217,7 +1288,6 @@ class ChatService(
                 },
                 outputTransformers = outputTransformers,
                 tools = buildList {
-                    addAll(contextTools)
                     if (useExternalWebSearch) {
                         addAll(createSearchTools(settings))
                     }
@@ -1226,7 +1296,6 @@ class ChatService(
                         addAll(createConversationTools(conversationRepo, assistant.id, conversationId))
                     }
                     addAll(workspaceTools)
-                    workspaceCodemodeTool?.let { add(it) }
                     if (assistant.enabledSkills.isNotEmpty()) {
                         addAll(
                             createSkillTools(
@@ -1265,10 +1334,7 @@ class ChatService(
                             )
                         )
                     }
-                }.filter { it.name != "codemode" || it === workspaceCodemodeTool }
-                    .filter { tool ->
-                        tool.name !in setOf("context_search", "context_read") || contextTools.any { it === tool }
-                    },
+                },
             ).onCompletion {
                 // Cleanup outlives cancellation without holding up a job joined under mutation locks.
                 val finalization = launchWithConversationReference(conversationId) {
@@ -1412,6 +1478,7 @@ class ChatService(
     }
 
     private fun cancelToolByUser(tool: UIMessagePart.Tool): UIMessagePart.Tool {
+        if (tool.chatImageTask != null) return tool.finishChatImageTask("cancelled", "生图已停止，服务端结果尚未确认；可手动重试")
         if (tool.codemodeExecution != null) return tool.cancelRunningCodemode()
         return tool.copy(
             output = listOf(
@@ -1432,7 +1499,11 @@ class ChatService(
             node.copy(messages = node.messages.map { message ->
                 message.copy(parts = message.parts.map { part ->
                     if (part is UIMessagePart.Tool) {
-                        if (cancelledByUser) part.cancelRunningCodemode() else part.interruptCodemode()
+                        val updated = if (cancelledByUser) part.cancelRunningCodemode() else part.interruptCodemode()
+                        updated.finishChatImageTask(
+                            if (cancelledByUser) "cancelled" else "interrupted",
+                            if (cancelledByUser) "生图已停止，服务端结果尚未确认；可手动重试" else "上次生图已中断，结果尚未确认；可手动重试",
+                        )
                     } else part
                 })
             })

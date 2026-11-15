@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.datastore.preferences.preferencesDataStoreFile
 import io.pebbletemplates.pebble.PebbleEngine
@@ -37,6 +38,7 @@ import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV1Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV2Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV4Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV5Migration
+import me.rerere.rikkahub.data.log.ChatLogCategory
 import me.rerere.rikkahub.data.log.ChatLogLevel
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
@@ -75,6 +77,13 @@ private val Context.settingsStore by preferencesDataStore(
 internal fun Preferences.readModelFallbackIds(key: Preferences.Key<String>): List<Uuid> =
     this[key]?.let { JsonInstant.decodeFromString<List<Uuid>>(it) }.orEmpty()
 
+internal fun Preferences.readChatLogCategories(): Set<ChatLogCategory> =
+    this[SettingsStore.CHAT_LOG_CATEGORIES]?.mapNotNull { name ->
+        runCatching { ChatLogCategory.valueOf(name) }.getOrNull()
+    }?.toSet() ?: (this[SettingsStore.CHAT_LOG_LEVEL]
+        ?.let { runCatching { ChatLogLevel.valueOf(it) }.getOrNull() }
+        ?: ChatLogLevel.ALL).categories
+
 internal fun MutablePreferences.writeSettings(settings: Settings) {
     val compressionError = validateContextCompressionSettings(
         settings.autoCompressionThresholdTokens,
@@ -87,13 +96,18 @@ internal fun MutablePreferences.writeSettings(settings: Settings) {
     this[SettingsStore.CUSTOM_THEMES] = JsonInstant.encodeToString(settings.customThemes)
     this[SettingsStore.DISPLAY_SETTING] = JsonInstant.encodeToString(settings.displaySetting)
     this[SettingsStore.CHAT_LOG_LEVEL] = settings.chatLogLevel.name
+    this[SettingsStore.CHAT_LOG_CATEGORIES] = settings.chatLogCategories.map { it.name }.toSet()
     this[SettingsStore.AUTO_RETRY_ENABLED] = settings.autoRetryEnabled
+    this[SettingsStore.AUTO_RETRY_RESUME_ENABLED] = settings.autoRetryResumeEnabled
     this[SettingsStore.AUTO_RETRY_INTERVAL_SECONDS] = settings.autoRetryIntervalSeconds
     this[SettingsStore.AUTO_RETRY_MAX_DURATION_MINUTES] = settings.autoRetryMaxDurationMinutes
     this[SettingsStore.AUTO_RETRY_MAX_ATTEMPTS] = settings.autoRetryMaxAttempts
 
     this[SettingsStore.FAVORITE_MODELS] = JsonInstant.encodeToString(settings.favoriteModels)
     this[SettingsStore.SELECT_MODEL] = settings.chatModelId.toString()
+    this[SettingsStore.CHAT_FAILOVER_ENABLED] = settings.chatFailoverEnabled
+    this[SettingsStore.CHAT_FALLBACK_MODELS] = JsonInstant.encodeToString(settings.chatFallbackModelIds)
+    this[SettingsStore.AGGREGATE_MODELS] = JsonInstant.encodeToString(settings.aggregateModels)
     this[SettingsStore.FAST_MODEL] = settings.fastModelId.toString()
     this[SettingsStore.FAST_FALLBACK_MODELS] = JsonInstant.encodeToString(settings.fastFallbackModelIds)
     settings.titleModelId?.let {
@@ -164,9 +178,11 @@ class SettingsStore(
         val CUSTOM_THEMES = stringPreferencesKey("custom_themes")
         val DISPLAY_SETTING = stringPreferencesKey("display_setting")
         val CHAT_LOG_LEVEL = stringPreferencesKey("chat_log_level")
+        val CHAT_LOG_CATEGORIES = stringSetPreferencesKey("chat_log_categories")
 
         // 自动重试
         val AUTO_RETRY_ENABLED = booleanPreferencesKey("auto_retry_enabled")
+        val AUTO_RETRY_RESUME_ENABLED = booleanPreferencesKey("auto_retry_resume_enabled")
         val AUTO_RETRY_INTERVAL_SECONDS = intPreferencesKey("auto_retry_interval_seconds")
         val AUTO_RETRY_MAX_DURATION_MINUTES = intPreferencesKey("auto_retry_max_duration_minutes")
         val AUTO_RETRY_MAX_ATTEMPTS = intPreferencesKey("auto_retry_max_attempts")
@@ -174,6 +190,9 @@ class SettingsStore(
         // 模型选择
         val FAVORITE_MODELS = stringPreferencesKey("favorite_models")
         val SELECT_MODEL = stringPreferencesKey("chat_model")
+        val CHAT_FAILOVER_ENABLED = booleanPreferencesKey("chat_failover_enabled")
+        val AGGREGATE_MODELS = stringPreferencesKey("aggregate_models")
+        val CHAT_FALLBACK_MODELS = stringPreferencesKey("chat_fallback_models")
         val FAST_MODEL = stringPreferencesKey("fast_model")
         val FAST_FALLBACK_MODELS = stringPreferencesKey("fast_fallback_models")
         val TITLE_MODEL = stringPreferencesKey("title_model")
@@ -240,6 +259,13 @@ class SettingsStore(
                 } ?: emptyList(),
                 chatModelId = preferences[SELECT_MODEL]?.let { Uuid.parse(it) }
                     ?: DEFAULT_AUTO_MODEL_ID,
+                aggregateModels = preferences[AGGREGATE_MODELS]?.let {
+                    JsonInstant.decodeFromString(it)
+                } ?: emptyList(),
+                chatFailoverEnabled = preferences[CHAT_FAILOVER_ENABLED] ?: false,
+                chatFallbackModelIds = preferences[CHAT_FALLBACK_MODELS]?.let {
+                    JsonInstant.decodeFromString(it)
+                } ?: emptyMap(),
                 fastModelId = preferences[FAST_MODEL]?.let { Uuid.parse(it) }
                     ?: DEFAULT_AUTO_MODEL_ID,
                 fastFallbackModelIds = preferences.readModelFallbackIds(FAST_FALLBACK_MODELS),
@@ -286,6 +312,7 @@ class SettingsStore(
                 chatLogLevel = preferences[CHAT_LOG_LEVEL]
                     ?.let { runCatching { ChatLogLevel.valueOf(it) }.getOrNull() }
                     ?: ChatLogLevel.ALL,
+                chatLogCategories = preferences.readChatLogCategories(),
                 searchServices = preferences[SEARCH_SERVICES]?.let {
                     JsonInstant.decodeFromString(it)
                 } ?: listOf(SearchServiceOptions.DEFAULT),
@@ -310,6 +337,7 @@ class SettingsStore(
                 } ?: BackupReminderConfig(),
                 launchCount = preferences[LAUNCH_COUNT] ?: 0,
                 autoRetryEnabled = preferences[AUTO_RETRY_ENABLED] != false,
+                autoRetryResumeEnabled = preferences[AUTO_RETRY_RESUME_ENABLED] ?: false,
                 autoRetryIntervalSeconds = preferences[AUTO_RETRY_INTERVAL_SECONDS]
                     ?: Settings.DEFAULT_AUTO_RETRY_INTERVAL_SECONDS,
                 autoRetryMaxDurationMinutes = preferences[AUTO_RETRY_MAX_DURATION_MINUTES]
@@ -381,9 +409,7 @@ class SettingsStore(
                         }.toSet(),
                     )
                 },
-                favoriteModels = settings.favoriteModels.filter { uuid ->
-                    settings.providers.flatMap { it.models }.any { it.id == uuid }
-                },
+                favoriteModels = settings.validFavoriteModelIds(),
                 modeInjections = settings.modeInjections.distinctBy { it.id },
             )
         }
@@ -565,10 +591,13 @@ data class Settings(
     val themeId: String = PresetThemes[0].id,
     val customThemes: List<CustomTheme> = emptyList(),
     val displaySetting: DisplaySetting = DisplaySetting(),
-    /** 运行日志等级：关 / 只记错误 / 全记。 */
+    /** 用于读取旧版备份；记录范围由 [chatLogCategories] 决定。 */
     val chatLogLevel: ChatLogLevel = ChatLogLevel.ALL,
+    val chatLogCategories: Set<ChatLogCategory> = chatLogLevel.categories,
     /** 生成失败后是否自动重试。 */
     val autoRetryEnabled: Boolean = true,
+    /** 异常重试时保留已收到的内容并请求续写。 */
+    val autoRetryResumeEnabled: Boolean = false,
     /** 两次尝试之间的等待秒数。 */
     val autoRetryIntervalSeconds: Int = DEFAULT_AUTO_RETRY_INTERVAL_SECONDS,
     /** 从首次失败算起，允许重试的总分钟数。 */
@@ -577,6 +606,9 @@ data class Settings(
     val autoRetryMaxAttempts: Int = DEFAULT_AUTO_RETRY_MAX_ATTEMPTS,
     val favoriteModels: List<Uuid> = emptyList(),
     val chatModelId: Uuid = Uuid.random(),
+    val aggregateModels: List<AggregateModel> = emptyList(),
+    val chatFailoverEnabled: Boolean = false,
+    val chatFallbackModelIds: Map<Uuid, List<Uuid>> = emptyMap(),
     val fastModelId: Uuid = Uuid.random(),
     val fastFallbackModelIds: List<Uuid> = emptyList(),
     val titleModelId: Uuid? = null,
@@ -709,10 +741,16 @@ data class BackupReminderConfig(
 
 fun Settings.isNotConfigured() = providers.all { it.models.isEmpty() }
 
+internal fun Settings.validFavoriteModelIds(): List<Uuid> {
+    val modelIds = providers.flatMap { provider -> provider.models.map { it.id } }.toSet() +
+        aggregateModels.map { it.id }
+    return favoriteModels.filter { it in modelIds }
+}
+
 fun Settings.findModelById(uuid: Uuid?, fallback: Uuid? = null): Model? {
     if (uuid == null && fallback == null) return null
-    return uuid?.let { this.providers.findModelById(it) }
-        ?: fallback?.let { this.providers.findModelById(it) }
+    fun resolve(id: Uuid) = providers.findModelById(id) ?: aggregateModel(id)?.asModel(this)
+    return uuid?.let(::resolve) ?: fallback?.let(::resolve)
 }
 
 fun List<ProviderSetting>.findModelById(uuid: Uuid): Model? {

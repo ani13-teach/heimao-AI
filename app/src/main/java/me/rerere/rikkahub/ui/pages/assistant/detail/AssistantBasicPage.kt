@@ -258,6 +258,7 @@ internal fun AssistantBasicContent(
                 content = {
                     ModelSelector(
                         modelId = assistant.chatModelId,
+                        allowAggregates = true,
                         providers = providers,
                         type = ModelType.CHAT,
                         onSelect = {
