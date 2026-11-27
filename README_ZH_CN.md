@@ -1,77 +1,62 @@
-# 黑猫ai
+# 黑猫 AI
 
-基于 [RikkaHub](https://github.com/rikkahub/rikkahub) 的原生 Android AI 聊天客户端。本仓库是独立维护的 fork，不是上游官方发行版。
+基于 [RikkaHub](https://github.com/rikkahub/rikkahub) 的 Android AI 聊天客户端，增加便携工作区、本地 Python、历史检索和提示词缓存诊断。本分支独立维护，沿用上游 [AGPL-3.0](LICENSE)，来源与差异见 [UPSTREAM.md](UPSTREAM.md)。
 
-[English](README.md) · [繁體中文](README_ZH_TW.md) · **简体中文**
-
-## 项目说明入口
-
-- **[开发与维护指南](docs/PROJECT_GUIDE.md)**：环境、构建、架构、源码地图、数据兼容、安全边界、测试、发布和常见问题。
-- [文档目录](docs/README.md)：区分当前指南、设计方案和历史验收记录。
-- [协作约定](AGENTS.md)：修改本仓库前必读。
-
-## 主要功能
-
-- 多供应商聊天：OpenAI、Google、Anthropic 类型，支持自定义接口、模型、请求头和请求体。
-- 快速、标题、建议、翻译、OCR、压缩模型在同一个选择入口内配置主模型和有序备用链，最多 10 个备用模型，支持跨供应商，按“供应商/model id”选择；聊天助手保持单模型，不使用备用链。
-- Jetpack Compose / Material 3 界面、深色模式、流式输出、消息分支及多模态附件。
-- Markdown、代码高亮、数学公式、表格、Mermaid 和应用内 WebView 内容预览。
-- 助手独立配置、提示词模板、Mode Injection、MCP 和联网搜索。
-- 普通记忆与分层记忆；消息搜索同时匹配标题与正文，默认当前助手，可切换所有助手；AI 历史搜索限制在当前助手。
-- 历史对话永久编号、多选来源总结、可另选总结助手。
-- 工作区文件工具、内置有限命令执行、本地 Python 与命令输入式终端，无需安装 Linux。
-- 工作区文件与独立 HOME 的 v2 完整/增量备份恢复、备份耗时记录、运行日志、聊天生成后台服务与消息队列。
-
-**不再提供**：本地 Web 服务器/Web 多端访问、ASR/TTS、快捷消息、SillyTavern 角色卡导入、Lorebook 世界书，以及旧更新/赞助/关于入口。应用内 WebView、普通附件导入、聊天导出和 Mode Injection 仍保留。
-
-工作区 Codemode 默认开启，可在助手的本地工具页关闭，与原 JavaScript 引擎开关独立。多步文件任务、批量读写、重复命令及结果筛选统计默认优先使用 Codemode；单次简单操作可直接调用工具。当前仅支持用 JavaScript 串行调用工作区 `read`、`write`、`edit`、`shell`，通过 `text(...)` 显式输出筛选后的文本结果；即使使用 `Promise.all` 也不会并行执行。聊天中可逐层展开执行状态、操作参数和结果，Markdown 与图片导出也保留执行详情；执行失败时，已经写入的文件不会回滚。Shell 正常结束时，非零退出码仍以原始 JSON 返回（包含 `exitCode`、`stdout`、`stderr`、`timedOut` 等字段），由 JavaScript 检查并继续处理；该操作记为失败，批次是否成功由 JavaScript 是否完成决定，超时、无效 Shell 结果或工具异常则停止执行。
-
-自动压缩将较早且完整结束的历史合并为一份摘要，保留聊天原件、当前用户轮和最近一个完整用户轮。未达到触发长度时复用同一份摘要并追加近期历史；达到阈值后，将旧摘要与新增历史一起压缩为新摘要。在模型设置中配置触发长度和压缩目标，默认分别为估算的 100000 和 10000 token；触发长度设为 0 后停止更新摘要，已有摘要继续使用。旧版摘要块在下一次触发压缩时合并。支持工具调用的模型可通过 `context_search` 搜索摘要或已保存原文，通过 `context_read` 分页读取指定块。回查限定在当前会话和选中分支，读取原文不会撤销压缩；不读取二进制附件和隐藏思考。数据库备份包含摘要块；编辑来源、切换分支或将会话移到其他助手后，受影响的摘要块失效。
-
-## 提示词缓存
-
-技能目录、工具定义及工具说明采用固定顺序。Claude 保留系统、记忆、历史三个逻辑缓存边界，以及稳定记忆基线和后置增量补丁。
-
-OpenAI 兼容渠道设置提供“会话缓存键”的自动、开启、关闭选项；自动仅对 HTTPS 的 OpenAI 官方接口添加，其他渠道按需开启。模型高级设置可选择跟随渠道、开启或关闭；手动填写的缓存键不被覆盖。
-
-OpenAI 兼容和 Claude 原生 Messages 渠道均提供独立的“中转站会话路由”开关，默认关闭，开启后可选择“通用会话头”或“x-session-id”格式。普通、流式、工具续跑及 Claude 暂停续跑沿用同一匿名会话标识；不覆盖手动填写的同名请求头，不改变 Claude 缓存机制或多密钥轮询方式。
-
-聊天日志选择“全部”后，可查看缓存读写量、服务商是否报告用量、逻辑提示词分区变化及实际添加的 Claude 断点；“缓存汇总”按会话、渠道和模型统计当前日志中的生成步骤。未报告缓存用量的步骤不计入命中率分母。分区指纹仅在进程内比较，日志不保存指纹、聊天正文或凭据。
+**简体中文** · [English](README_EN.md) · [繁體中文](README_ZH_TW.md)
 
 ## 下载与使用
 
-从[本 fork 的 Releases](https://github.com/ani13-teach/rikkahub/releases)查看可用产物；`nightly` 是开发预发布版，不等同于稳定版。本机确认过的交付物存放在源码旁的 `../deliveries/`。本次文档核对未联网确认远程发行状态。
+从[本仓库 Releases](https://github.com/ani13-teach/heimao-AI/releases)选择安装包，`nightly` 为开发预发布版。Android 8.0 及以上，支持 arm64-v8a、x86_64。
 
-上游网站、Google Play 和上游社区属于 RikkaHub，不能当成本 fork 的发布或支持入口。本 fork 保留正式包名 `me.rerere.rikkahub`，安装前须核对签名并备份；与上游签名不同时不能直接覆盖升级。
+1. 安装 APK，在供应商设置中填写自己的接口地址与 API Key。
+2. 添加模型并分配给助手，先确认普通聊天可用。
+3. 按需启用记忆、搜索、MCP 和工作区工具；工具调用需要模型支持。
 
-1. 安装适合设备的 APK（Android 8.0/API 26 及以上；arm64-v8a 或 x86_64）。
-2. 在供应商设置中填写自己的接口地址和 API Key，添加模型并选给助手。
-3. 先测试普通聊天，再按需启用记忆、搜索、MCP 或工作区工具；工具调用需要模型支持。
-4. 工作区默认使用内置便携运行时，支持有限命令、管道、重定向、`&&` 和本地 Python，不是完整 Bash，也不支持 apt。终端通过输入命令、执行和取消操作，详见维护指南。
+正式包名保留为 `me.rerere.rikkahub`。与 RikkaHub 或其他分支的签名不同，升级前先备份并核对签名，不要直接卸载已有应用。
 
-## 快速构建
+## 功能
 
-推荐本机使用 JDK 21。源码当前使用 Gradle 9.5.0、AGP 9.3.1、Kotlin 2.4.10、Android SDK 37、NDK 28.2.13676358、CMake 3.22.1。版本以构建脚本为准。内置 Python 使用 Chaquopy 17.1.0 / Python 3.13，构建机需提供同主次版本的 Python；固定依赖为 numpy 1.26.2、pandas 2.1.3、matplotlib 3.8.4、openpyxl 3.1.5。
+- OpenAI、Google、Anthropic 类型供应商，自定义模型、请求头和请求体。
+- 流式输出、消息分支、多模态附件，以及 Markdown、公式、表格、Mermaid 渲染。
+- 独立助手、提示词模板、Mode Injection、MCP 和联网搜索。
+- 普通记忆、分层记忆、永久会话编号、历史检索和多会话总结。
+- 上下文自动压缩与原文回查，聊天原件保留。
+- 内置有限命令、本地 Python、工作区文件及独立 HOME，无需安装 Linux。
+- 工作区 Codemode：用 JavaScript 串行组合文件与 Shell 工具，并查看执行详情。
+- 提示词缓存设置、用量记录、工作区完整／增量备份恢复。
 
-在仓库根目录配置被 Git 忽略的 `local.properties`（只填写本机 SDK 路径）；完整 APK 构建还需要自己的 `app/google-services.json`。
+当前默认运行时不提供完整 Bash 或 apt。旧版 Web 多端访问、ASR／TTS、Lorebook 和角色卡导入已移除。
 
-```bash
-# Git Bash / Linux / macOS；PowerShell 使用 .\gradlew.bat
-./gradlew --version
+## 构建
+
+需要 JDK 21、Android SDK 37、NDK 28.2.13676358、CMake 3.22.1 和 Python 3.13。Gradle 使用仓库自带 Wrapper；Python 由 Chaquopy 接入。
+
+~~~sh
+git clone --recurse-submodules https://github.com/ani13-teach/heimao-AI.git
+cd heimao-AI
+~~~
+
+在忽略提交的 `local.properties` 填写本机 SDK 路径，完整 APK 构建还需自己的 `app/google-services.json`。
+
+~~~sh
 ./gradlew :app:assembleDebug
-```
+~~~
 
-Debug APK：`app/build/outputs/apk/debug/`，Debug 包名带 `.debug`。正式版需要另配发布密钥；详细步骤与测试命令见[维护指南](docs/PROJECT_GUIDE.md)，不要把 Debug 签名当作正式签名。
+PowerShell 使用 `.\gradlew.bat`。Debug 产物在 `app/build/outputs/apk/debug/`，包名带 `.debug`。正式签名、测试和依赖细节见[开发与维护指南](docs/PROJECT_GUIDE.md)。
 
-## 隐私与安全
+## 数据与权限
 
-- 使用模型、搜索、MCP 时，相应内容会发送到所配置的服务；这不是完全离线应用。
-- **当前新导出的备份是明文 ZIP，可能含 API Key、MCP/同步凭据、聊天和工作区数据**。仅存可信位置，不上传公共仓库或公开分享；校验哈希不等于加密。新备份/快照为 v2，工作区只含 `files.tar` 和 `home.tar`，不含 Linux 或绑定设备 ABI。可导入旧 Linux v2 完整备份及其 v1 增量备份，迁移聊天、设置、附件和工作区文件，旧 Linux 环境不恢复；拒绝归档 v1、旧加密包和无 manifest 归档。
-- AI 文件工具仍限制在 `/workspace`，保留路径和助手/会话归属校验。Python 在同 UID、非导出的独立工作进程运行，每次执行后终止并确认退出；路径映射不是安全隔离，不保证阻止 Python 访问应用数据或联网。
-- 发布密钥、口令、`local.properties`、Google Services 私有配置和真实用户数据库不得进入 Git。
+- 模型、搜索和 MCP 请求会把相关内容发送到所配置的服务。
+- 新备份为明文 ZIP，包含聊天、设置和工作区，可能含 API Key 与同步凭据，应私密保存。
+- 工作区文件工具限制在 `/workspace`；Python 与应用使用同一 UID，路径映射没有独立系统账号的隔离能力。
+- 便携备份保存文件与 HOME，不携带旧 Linux 环境。旧包导入兼容范围见维护指南。
 
-## 贡献与许可证
+## 文档与反馈
 
-保持小范围、可审阅的修改，补充对应测试和文档；不要顺手删除或覆盖别人尚未提交的工作。提交、推送、上游同步和正式发布需单独授权。
+[文档目录](docs/README.md) · [提示词缓存](docs/prompt-cache-optimization-plan.md) · [协作约定](AGENTS.md)
 
-基于 [GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0）。分发修改版本或提供相关网络服务时，应遵守适用的源码提供义务。上游原作者与贡献者的版权及许可证仍保留在源码和 LICENSE 中。
+本分支问题请在本仓库反馈，附版本、设备、复现步骤和脱敏日志。RikkaHub 官网、商店和社区负责上游官方版本。
+
+## 许可证
+
+[GNU Affero General Public License v3.0](LICENSE)。保留 RikkaHub 作者和贡献者的版权；分发修改版时提供对应源码，提供适用的网络服务时履行 AGPL 的源码提供要求。第三方组件遵循其各自授权。
