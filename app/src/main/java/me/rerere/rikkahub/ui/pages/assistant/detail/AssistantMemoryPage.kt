@@ -45,6 +45,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
+import me.rerere.rikkahub.data.model.MemoryMode
 import me.rerere.rikkahub.data.model.confidenceSummary
 import me.rerere.rikkahub.data.model.memoryMode
 import me.rerere.rikkahub.data.datastore.findModelById
@@ -318,6 +319,7 @@ private fun AssistantMemoryContent(
             key(memory.id) {
                 MemoryItem(
                     memory = memory,
+                    showLayeredDetails = assistant.memoryMode == MemoryMode.LAYERED,
                     onEditMemory = {
                         memoryDialogState.open(it)
                     },
@@ -352,6 +354,7 @@ private fun AssistantMemoryContent(
 @Composable
 private fun MemoryItem(
     memory: AssistantMemory,
+    showLayeredDetails: Boolean,
     onEditMemory: (AssistantMemory) -> Unit,
     onDeleteMemory: (AssistantMemory) -> Unit
 ) {
@@ -371,7 +374,7 @@ private fun MemoryItem(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = if (memory.title.isNotBlank()) {
+                    text = if (showLayeredDetails && memory.title.isNotBlank()) {
                         "${memory.title}  #${memory.id}"
                     } else {
                         "#${memory.id}"
@@ -385,20 +388,22 @@ private fun MemoryItem(
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                val meta = listOf(
-                    memory.category,
-                    memory.updated,
-                    memory.confidenceSummary(),
-                    memory.product,
-                ).filter { it.isNotBlank() }.joinToString(" · ")
-                if (meta.isNotBlank()) {
-                    Text(
-                        text = meta,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                if (showLayeredDetails) {
+                    val meta = listOf(
+                        memory.category,
+                        memory.updated,
+                        memory.confidenceSummary(),
+                        memory.product,
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                    if (meta.isNotBlank()) {
+                        Text(
+                            text = meta,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
             IconButton(

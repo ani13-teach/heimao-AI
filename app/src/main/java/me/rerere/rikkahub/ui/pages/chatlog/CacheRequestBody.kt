@@ -2,13 +2,15 @@ package me.rerere.rikkahub.ui.pages.chatlog
 
 import androidx.compose.runtime.Composable
 import me.rerere.ai.provider.CacheReadAssessment
+import me.rerere.ai.provider.CacheWireComparison
 import me.rerere.rikkahub.data.log.ChatLogEntry
 
 @Composable
 internal fun CacheRequestBody(entry: ChatLogEntry.CacheRequest) {
     val request = entry.request
     val comparison = request.comparison
-    DetailRow("模型", entry.modelId)
+    DetailRow("请求模型", entry.modelId)
+    request.responseModel?.let { DetailRow("服务端返回模型", it) }
     DetailRow("渠道", entry.providerName)
     DetailRow("会话", entry.sessionKey?.takeLast(10) ?: "辅助请求")
     DetailRow("缓存结果", request.assessment.label())
@@ -26,26 +28,39 @@ internal fun CacheRequestBody(entry: ChatLogEntry.CacheRequest) {
         DetailRow("缓存读取", if (usage.cacheUsageReported == true && usage.cacheReadReported != false) usage.cacheReadTokens.toString() else "未报告")
         DetailRow("缓存写入", if (usage.cacheUsageReported == true) usage.cacheWriteTokens.toString() else "未报告")
     }
-    if (comparison.baseline) {
-        DetailRow("请求比较", "新比较基准")
-    } else {
-        DetailRow("提示词", if (comparison.promptChanged == true) "变化" else "未变化")
-        DetailRow("请求配置", if (comparison.configurationChanged == true) "变化" else "未变化")
-        DetailRow("凭据", if (comparison.credentialChanged == true) "变化" else "未变化")
-        DetailRow("会话路由", if (comparison.routingChanged == true) "变化" else "未变化")
-        DetailRow("相同前缀结构项", comparison.commonPrefixItems.toString())
-        comparison.firstChangedPath?.let { DetailRow("首个变化位置", it) }
-        if (comparison.prefixComparisonTruncated) DetailRow("前缀位置", "仅比较前 4096 个结构项，整体变化判断完整")
-        comparison.intervalMillis?.let { DetailRow("距上一请求", "${it} ms") }
+    request.assistantContext?.let { assistant ->
+        DetailRow("助手编号", assistant.assistantId)
+        DetailRow("对话编号", assistant.conversationId)
     }
-    comparison.cacheBoundaries.forEach { boundary ->
-        DetailRow("断点覆盖 ${boundary.path}", "${boundary.prefixBlocks} 个内容块 / ${boundary.prefixBytes} 规范化内容字节")
+    request.tools?.let { tools ->
+        DetailRow("工具定义数", tools.definitionCount.toString())
+        DetailRow("历史工具调用与结果数", tools.historyCount.toString())
+        DetailRow("本次返回工具调用数", tools.responseCallCount.toString())
+        if (tools.truncated) DetailRow("工具记录", "部分明细超出保存上限")
     }
-    comparison.previousCacheBoundaries.forEach { boundary ->
-        DetailRow("上次断点前缀 ${boundary.previousPath}", if (boundary.prefixChanged) "变化或缩短" else "保持一致")
-        boundary.currentPrefixEndPath?.let { DetailRow("对应本次位置", it) }
-        DetailRow("对应位置仍有断点", if (boundary.currentBoundaryAtPrefix) "是" else "否")
+    RequestComparisonBody(comparison)
+    request.successfulCacheReference?.let { reference ->
+        DetailRow("最近有缓存的成功请求", reference.comparison.previousRequestId.orEmpty())
+        DetailRow("距该请求完成", "${reference.elapsedSinceCompletionMillis} ms")
+        DetailRow("该请求缓存读取 / 写入", "${reference.cacheReadTokens} / ${reference.cacheWriteTokens}")
+        RequestComparisonBody(reference.comparison)
     }
+    request.usageEvents.forEach { event ->
+        val source = when (event.source) {
+            "MESSAGE_START" -> "响应开始"
+            "MESSAGE_DELTA" -> "响应更新"
+            "RESPONSE_COMPLETED" -> "响应完成"
+            "RESPONSE_INCOMPLETE" -> "响应未完成"
+            "RESPONSE_FAILED" -> "响应失败"
+            "RESPONSE" -> "响应"
+            else -> "用量更新"
+        }
+        DetailRow("用量上报 ${event.sequence}", "$source / ${event.elapsedMillis} ms")
+        DetailRow("原始输入 / 输出", "${event.inputTokens ?: "未报告"} / ${event.outputTokens ?: "未报告"}")
+        DetailRow("原始缓存读取 / 写入", "${event.cacheReadTokens ?: "未报告"} / ${event.cacheWriteTokens ?: "未报告"}")
+        event.responseModel?.let { DetailRow("本次上报模型", it) }
+    }
+    if (request.usageEventsTruncated) DetailRow("用量上报记录", "共 ${request.usageEventCount} 次，保留最早 32 次和最新 32 次")
     comparison.sections.forEach { (section, size) -> DetailRow(section, "${size.bytes} 字节") }
     val policy = request.policy
     DetailRow("接口", policy.api.name)
@@ -70,6 +85,41 @@ internal fun CacheRequestBody(entry: ChatLogEntry.CacheRequest) {
     policy.affinityMode?.let { DetailRow("路由策略", it) }
     DetailRow("已发送路由头", policy.affinityHeadersSent.joinToString("、").ifEmpty { "无" })
     if (policy.customPromptLayout) DetailRow("提示词布局", "自定义请求体")
+}
+
+@Composable
+private fun RequestComparisonBody(comparison: CacheWireComparison) {
+    if (comparison.baseline) {
+        DetailRow("请求比较", "新比较基准")
+    } else {
+        if (comparison.promptContentChanged != null) {
+            DetailRow("提示词内容", if (comparison.promptContentChanged == true) "变化" else "未变化")
+        } else {
+            DetailRow("提示词（含缓存标记）", if (comparison.promptChanged == true) "变化" else "未变化")
+        }
+        comparison.toolDefinitionsChanged?.let { DetailRow("工具定义及顺序", if (it) "变化" else "未变化") }
+        comparison.toolHistoryChanged?.let { DetailRow("历史工具调用与结果", if (it) "变化" else "未变化") }
+        comparison.toolChoiceChanged?.let { DetailRow("工具选择参数", if (it) "变化" else "未变化") }
+        comparison.assistantSettingsChanged?.let { DetailRow("助手设置", if (it) "变化" else "未变化") }
+        comparison.cacheControlChanged?.let { DetailRow("缓存标记", if (it) "变化" else "未变化") }
+        DetailRow("请求配置", if (comparison.configurationChanged == true) "变化" else "未变化")
+        DetailRow("凭据", if (comparison.credentialChanged == true) "变化" else "未变化")
+        DetailRow("客户端路由参数", if (comparison.routingChanged == true) "变化" else "未变化")
+        DetailRow("相同前缀结构项", comparison.commonPrefixItems.toString())
+        comparison.firstChangedPath?.let {
+            DetailRow(if (comparison.promptContentChanged != null) "首个内容变化位置" else "首个变化位置（含缓存标记）", it)
+        }
+        if (comparison.prefixComparisonTruncated) DetailRow("前缀位置", "仅比较前 4096 个结构项，整体变化判断完整")
+        comparison.intervalMillis?.let { DetailRow("距参照请求开始", "${it} ms") }
+    }
+    comparison.cacheBoundaries.forEach { boundary ->
+        DetailRow("断点覆盖 ${boundary.path}", "${boundary.prefixBlocks} 个内容块 / ${boundary.prefixBytes} 规范化内容字节")
+    }
+    comparison.previousCacheBoundaries.forEach { boundary ->
+        DetailRow("参照断点前缀 ${boundary.previousPath}", if (boundary.prefixChanged) "变化或缩短" else "保持一致")
+        boundary.currentPrefixEndPath?.let { DetailRow("对应本次位置", it) }
+        DetailRow("对应位置仍有断点", if (boundary.currentBoundaryAtPrefix) "是" else "否")
+    }
 }
 
 internal fun CacheReadAssessment.label(): String = when (this) {

@@ -4,6 +4,12 @@ import android.content.Context
 import androidx.core.net.toUri
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.modelcontextprotocol.kotlin.sdk.types.Tool
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.sse.SSE
 import io.ktor.serialization.kotlinx.json.json
@@ -45,6 +51,7 @@ class McpManager(
     private val filesManager: FilesManager,
     private val chatLogStore: ChatLogStore,
     appEventBus: AppEventBus,
+    context: Context,
 ) {
     private val okHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -83,19 +90,62 @@ class McpManager(
         statusStore = statusStore,
     )
 
+    private val keyRuntimeStore = McpKeyRuntimeStore(context)
+    private val keyRotation = McpKeyRotation(keyRuntimeStore.load(), keyRuntimeStore::save)
+    val keyStates: StateFlow<Map<Uuid, McpKeyServerRuntime>> get() = keyRotation.state
+    private val pooledHttpClient = HttpClient(OkHttp) {
+        engine { preconfigured = okHttpClient.newBuilder().retryOnConnectionFailure(false).build() }
+        install(ContentNegotiation) { json(Json { isLenient = true }) }
+        install(SSE)
+    }
+    private val keyClientFactory = McpKeyClientFactory(pooledHttpClient)
+    private val keyPool = McpKeySessionPool(
+        rotation = keyRotation,
+        currentConfig = { id -> settingsStore.settingsFlow.value.mcpServers.find {
+            it.id == id && it.commonOptions.enable && it.commonOptions.name.isNotBlank() && it.commonOptions.keyPool != null
+        } },
+        createClient = keyClientFactory::create,
+        syncTools = ::syncKeyTools,
+        updateStatus = statusStore::update,
+    )
+
     init {
         appScope.launch {
+            var previous = emptyMap<Uuid, McpServerConfig>()
             settingsStore.settingsFlow
                 .map { settings -> settings.mcpServers }
                 .distinctUntilChanged()
-                .collect(sessionRegistry::reconcile)
+                .collect { configs ->
+                    val legacy = configs.filter { it.commonOptions.keyPool == null }
+                    val pooled = configs.filter { it.commonOptions.keyPool != null && it.commonOptions.enable && it.commonOptions.name.isNotBlank() }
+                    (previous.keys - pooled.map { it.id }.toSet()).forEach { statusStore.remove(it) }
+                    sessionRegistry.reconcile(legacy)
+                    keyRotation.reconcile(configs.filter { it.keyPoolValidationError() == null })
+                    keyPool.reconcile()
+                    pooled.forEach { config ->
+                        val old = previous[config.id]
+                        if (old == null || old.withoutToolMetadata() != config.withoutToolMetadata()) {
+                            appScope.launch { keyPool.connect(config.id) }
+                        }
+                    }
+                    previous = pooled.associateBy { it.id }
+                }
+        }
+        appScope.launch {
+            while (true) {
+                delay(60_000)
+                keyPool.trimIdle()
+            }
         }
     }
 
     val syncingStatus: StateFlow<Map<Uuid, McpStatus>>
         get() = statusStore.status
 
-    fun getClient(config: McpServerConfig): Client? = sessionRegistry.getClient(config.id)
+    fun getClient(config: McpServerConfig): Client? =
+        if (config.commonOptions.keyPool != null) keyPool.getClient(config.id) else sessionRegistry.getClient(config.id)
+
+    fun getKeyRuntime(config: McpServerConfig, key: McpApiKey): McpApiKeyRuntime = keyRotation.runtime(config, key)
 
     fun getStatus(config: McpServerConfig): Flow<McpStatus> = sessionRegistry.getStatus(config.id)
 
@@ -114,7 +164,9 @@ class McpManager(
     suspend fun callTool(serverId: Uuid, toolName: String, args: JsonObject): List<UIMessagePart> {
         val normalizedArgs = normalizeMcpToolArgs(toolName, args)
         val result = try {
-            sessionRegistry.callTool(serverId, toolName, normalizedArgs)
+            val config = settingsStore.settingsFlow.value.mcpServers.find { it.id == serverId }
+            if (config?.commonOptions?.keyPool != null) keyPool.callTool(serverId, toolName, normalizedArgs)
+            else sessionRegistry.callTool(serverId, toolName, normalizedArgs)
         } catch (e: CancellationException) {
             throw e
         } catch (e: McpClientUnavailableException) {
@@ -131,11 +183,54 @@ class McpManager(
         }
     }
 
-    suspend fun addClient(config: McpServerConfig) = sessionRegistry.addClient(config)
+    suspend fun addClient(config: McpServerConfig) {
+        if (config.commonOptions.keyPool != null) keyPool.connect(config.id) else sessionRegistry.addClient(config)
+    }
 
-    suspend fun removeClient(config: McpServerConfig) = sessionRegistry.removeClient(config)
+    suspend fun removeClient(config: McpServerConfig) {
+        sessionRegistry.removeClient(config)
+        keyPool.reconcile()
+    }
 
-    suspend fun syncAll() = sessionRegistry.syncAll()
+    suspend fun syncAll() {
+        sessionRegistry.syncAll()
+        settingsStore.settingsFlow.value.mcpServers.filter {
+            it.commonOptions.enable && it.commonOptions.keyPool != null
+        }.forEach { keyPool.connect(it.id, refreshTools = true) }
+    }
+
+    suspend fun checkApiKey(config: McpServerConfig, key: McpApiKey): String = withContext(Dispatchers.IO) {
+        config.keyPoolValidationError()?.let { return@withContext it }
+        val client = keyClientFactory.create(config.forApiKey(key))
+        try {
+            withTimeout(20_000) {
+                val tools = client.connect()
+                validateTools(config, tools)
+            }
+            keyRotation.record(config, key, countCall = false)
+            "连接检查通过"
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            "连接检查超时"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val failure = if (e is McpIncompatibleToolsException) McpKeyFailure(McpApiKeyStatus.INCOMPATIBLE, "工具列表不一致")
+                else classifyMcpKeyFailure(e, System.currentTimeMillis())
+            if (failure != null) keyRotation.record(config, key, failure, countCall = false)
+            failure?.message ?: config.redactKeyError(e.message ?: "连接检查失败")
+        } finally {
+            withContext(NonCancellable) { runCatching { client.close() } }
+        }
+    }
+
+    private suspend fun syncKeyTools(config: McpServerConfig, tools: List<Tool>) {
+        settingsStore.transformLatest { current ->
+            current.copy(mcpServers = current.mcpServers.map { stored ->
+                if (stored.id != config.id || stored.withoutToolMetadata() != config.withoutToolMetadata()) stored
+                else stored.clone(commonOptions = stored.commonOptions.copy(tools = mergeMcpTools(stored.commonOptions.tools, tools)))
+            })
+        }
+    }
 
     fun startAuthorization(config: McpServerConfig, context: Context) {
         oauthCoordinator.startAuthorization(config, context)

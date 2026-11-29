@@ -265,7 +265,7 @@ class MemoryRepository(private val memoryDAO: MemoryDAO) {
 
     suspend fun getMemoriesOfAssistantForPrompt(assistantId: String): List<AssistantMemory> =
         memoryDAO.getMemoriesOfAssistantForPrompt(assistantId, PROMPT_MEMORY_LIMIT)
-            .map { it.toAssistantMemory() }
+            .map { AssistantMemory(id = it.id, content = it.content) }
             .boundedForPrompt(PROMPT_MEMORY_CHARACTER_LIMIT)
 
     fun getGlobalMemoriesFlow(): Flow<List<AssistantMemory>> =
@@ -473,8 +473,11 @@ class MemoryRepository(private val memoryDAO: MemoryDAO) {
         memoryDAO.deleteMemoriesOfAssistant(assistantId)
     }
 
-    suspend fun updateContent(id: Int, content: String): AssistantMemory {
+    suspend fun updateContent(id: Int, content: String, assistantId: String? = null): AssistantMemory {
         val old = memoryDAO.getMemoryById(id) ?: error("Memory record #$id not found")
+        require(assistantId == null || old.assistantId == assistantId) {
+            "Memory record #$id does not belong to this assistant"
+        }
         val newMemory = old.copy(
             content = content
         )
@@ -498,7 +501,11 @@ class MemoryRepository(private val memoryDAO: MemoryDAO) {
         return newMemory
     }
 
-    suspend fun deleteMemory(id: Int) {
+    suspend fun deleteMemory(id: Int, assistantId: String? = null) {
+        if (assistantId != null) {
+            val old = memoryDAO.getMemoryById(id) ?: error("Memory record #$id not found")
+            require(old.assistantId == assistantId) { "Memory record #$id does not belong to this assistant" }
+        }
         memoryDAO.deleteMemory(id)
     }
 }

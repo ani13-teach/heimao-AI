@@ -56,7 +56,7 @@ class ClaudeSessionAffinityTransportTest {
     }
 
     @Test(timeout = 30_000)
-    fun `native Messages routing stays stable across transports pause turn and tool continuation`() = runBlocking {
+    fun `native Messages preserve manual headers across transports pause turn and tool continuation`() = runBlocking {
         for (stream in listOf(false, true)) {
             for (caching in listOf(false, true)) {
                 for (mode in SessionAffinityMode.entries) {
@@ -70,9 +70,8 @@ class ClaudeSessionAffinityTransportTest {
                             .body(responseBody(index, stream).toResponseBody(mediaType.toMediaType())).build()
                     }.build()
                     try {
-                        val provider = ProviderSetting.Claude(
-                            baseUrl = "https://relay.example/v1", apiKey = "test-only",
-                            promptCaching = caching, sessionAffinity = mode,
+                        val provider = Json { ignoreUnknownKeys = true }.decodeFromString<ProviderSetting.Claude>(
+                            """{"baseUrl":"https://relay.example/v1","apiKey":"test-only","promptCaching":$caching,"sessionAffinity":"${mode.name}"}"""
                         )
                         val prompt = LogicalPrompt(
                             system = listOf(UIMessage.system("system")), latestUser = UIMessage.user("hello"),
@@ -107,9 +106,9 @@ class ClaudeSessionAffinityTransportTest {
                             assertEquals("test-only", request.header("x-api-key"))
                             assertEquals("2023-06-01", request.header("anthropic-version"))
                             assertEquals(listOf("manual"), request.headers.values("x-session-affinity"))
-                            assertEquals(if (mode == SessionAffinityMode.OPENAI) key else null, request.header("session_id"))
-                            assertEquals(if (mode == SessionAffinityMode.OPENAI) key else null, request.header("x-client-request-id"))
-                            assertEquals(if (mode == SessionAffinityMode.OPENROUTER) key else null, request.header("x-session-id"))
+                            assertNull(request.header("session_id"))
+                            assertNull(request.header("x-client-request-id"))
+                            assertNull(request.header("x-session-id"))
                             val buffer = okio.Buffer()
                             request.body!!.writeTo(buffer)
                             val body = buffer.readUtf8()
@@ -132,7 +131,7 @@ class ClaudeSessionAffinityTransportTest {
     }
 
     @Test(timeout = 15_000)
-    fun `routing does not hide upstream errors or trigger extra requests`() = runBlocking {
+    fun `upstream errors do not trigger extra requests`() = runBlocking {
         for (stream in listOf(false, true)) {
             val captured = CopyOnWriteArrayList<Request>()
             val client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -145,7 +144,7 @@ class ClaudeSessionAffinityTransportTest {
             }.build()
             try {
                 val provider = ProviderSetting.Claude(
-                    baseUrl = "https://relay.example/v1", apiKey = "test-only", sessionAffinity = SessionAffinityMode.OPENAI,
+                    baseUrl = "https://relay.example/v1", apiKey = "test-only",
                 )
                 val params = TextGenerationParams(model = Model(modelId = "claude-test"), promptCacheKey = key)
                 val api = ClaudeProvider(client)
@@ -155,7 +154,7 @@ class ClaudeSessionAffinityTransportTest {
                 }.exceptionOrNull()
                 assertNotNull(failure)
                 assertEquals(1, captured.size)
-                assertEquals(key, captured.single().header("session_id"))
+                assertNull(captured.single().header("session_id"))
             } finally {
                 client.dispatcher.executorService.shutdown()
                 client.connectionPool.evictAll()

@@ -20,7 +20,7 @@ class CacheRequestTransportTest {
     private val chat = """{"id":"chat-1","model":"test","choices":[{"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":0}}}"""
     private val responses = """{"id":"resp-1","model":"test","status":"completed","output":[{"id":"msg-1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"answer","annotations":[]}]}],"usage":{"input_tokens":100,"output_tokens":10,"input_tokens_details":{"cached_tokens":0}}}"""
     private fun claude(reason: String = "end_turn") = """{"id":"msg-1","model":"test","type":"message","role":"assistant","content":[{"type":"text","text":"answer"}],"stop_reason":"$reason","usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}"""
-    private val google = """{"candidates":[{"content":{"role":"model","parts":[{"text":"answer"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":10,"cachedContentTokenCount":0}}"""
+    private val google = """{"modelVersion":"test","candidates":[{"content":{"role":"model","parts":[{"text":"answer"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":10,"cachedContentTokenCount":0}}"""
     private fun payload(api: String, stream: Boolean, continuation: Boolean = false): String {
         val value = when (api) { "chat" -> chat; "responses" -> responses; "claude" -> claude(if (continuation) "pause_turn" else "end_turn"); else -> google }
         if (!stream) return value
@@ -75,6 +75,13 @@ class CacheRequestTransportTest {
                 assertEquals(true, records.last().usage!!.cacheReadReported)
                 assertEquals(200, records.last().httpStatus)
                 assertEquals("request-123", records.last().serverRequestId)
+                assertEquals("$api stream=$stream", "test", records.last().responseModel)
+                assertTrue("$api stream=$stream", records.last().usageEvents.isNotEmpty())
+                assertEquals(0, records.last().usageEvents.first().cacheReadTokens)
+                if (api == "claude" && stream) {
+                    assertEquals(listOf("MESSAGE_START", "MESSAGE_DELTA"), records.last().usageEvents.map { it.source })
+                    assertNull(records.last().usageEvents.last().cacheReadTokens)
+                }
                 val trace = requireNotNull(records.last().reasoning)
                 assertTrue("$api stream=$stream", trace.eventCount > 0)
                 if (api == "responses" && stream) {
@@ -90,6 +97,50 @@ class CacheRequestTransportTest {
                 client.dispatcher.executorService.shutdown()
                 client.connectionPool.evictAll()
             }
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `Claude cache logging preserves contradictory wire counters without changing request bodies`() = runBlocking {
+        val records = CopyOnWriteArrayList<CacheRequestRecord>()
+        val bodies = CopyOnWriteArrayList<String>()
+        val wire = payload("claude", stream = true)
+            .replace("\"cache_read_input_tokens\":0", "\"cache_read_input_tokens\":60")
+            .replace("\"cache_creation_input_tokens\":0", "\"cache_creation_input_tokens\":30")
+            .replace("\"usage\":{\"output_tokens\":10}", "\"usage\":{\"output_tokens\":10,\"cache_read_input_tokens\":0}")
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val buffer = okio.Buffer()
+            chain.request().body!!.writeTo(buffer)
+            bodies += buffer.readUtf8()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .header("Content-Type", "text/event-stream")
+                .body(wire.toResponseBody("text/event-stream".toMediaType())).build()
+        }.build()
+        try {
+            val params = TextGenerationParams(model = Model(modelId = "test", streamOutput = true))
+            val setting = ProviderSetting.Claude(baseUrl = "https://relay.example/v1", apiKey = "private-key")
+            val provider = ClaudeProvider(client)
+            val messages = listOf(UIMessage.user("private prompt"))
+            provider.generateTextWithModelTransport(setting, messages, params)
+            provider.generateTextWithModelTransport(setting, messages,
+                params.copy(cacheDiagnostics = CacheRequestDiagnostics(CacheWireTracker(), "session", records::add)))
+            assertEquals(2, bodies.size)
+            assertEquals(bodies[0], bodies[1])
+            val record = records.single()
+            assertNull(record.reasoning)
+            assertEquals("test", record.responseModel)
+            assertEquals(CacheReadAssessment.NO_READ, record.assessment)
+            assertEquals(0, record.usage!!.cacheReadTokens)
+            assertEquals(listOf(60, 0), record.usageEvents.map { it.cacheReadTokens })
+            assertEquals(listOf(30, null), record.usageEvents.map { it.cacheWriteTokens })
+            assertEquals(listOf("MESSAGE_START", "MESSAGE_DELTA"), record.usageEvents.map { it.source })
+            val encoded = kotlinx.serialization.json.Json.encodeToString(CacheRequestRecord.serializer(), record)
+            assertFalse(encoded.contains("private prompt"))
+            assertFalse(encoded.contains("private-key"))
+            assertFalse(encoded.contains("answer"))
+        } finally {
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
         }
     }
 

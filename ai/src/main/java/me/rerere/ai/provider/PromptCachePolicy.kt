@@ -52,8 +52,7 @@ internal fun JsonObject.withPromptCacheKey(provider: ProviderSetting.OpenAI, par
 internal fun Request.Builder.withSessionAffinity(provider: ProviderSetting, params: TextGenerationParams): Request.Builder {
     val (baseUrl, mode) = when (provider) {
         is ProviderSetting.OpenAI -> provider.baseUrl to provider.sessionAffinity
-        is ProviderSetting.Claude -> provider.baseUrl to provider.sessionAffinity
-        is ProviderSetting.Google -> return this
+        is ProviderSetting.Claude, is ProviderSetting.Google -> return this
     }
     if (mode == SessionAffinityMode.OFF) return this
     val key = params.promptCacheKey?.takeIf { it.isNotBlank() && it.length <= 64 } ?: return this

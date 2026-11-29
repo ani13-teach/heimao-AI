@@ -103,8 +103,7 @@ fun ProviderSetting.convertTo(type: KClass<out ProviderSetting>): ProviderSettin
     val convertedBaseUrl = sourceBaseUrl.convertToTargetBaseUrl(targetDefaultBaseUrl)
     val sessionAffinity = when (this) {
         is ProviderSetting.OpenAI -> this.sessionAffinity
-        is ProviderSetting.Claude -> this.sessionAffinity
-        is ProviderSetting.Google -> SessionAffinityMode.OFF
+        is ProviderSetting.Claude, is ProviderSetting.Google -> SessionAffinityMode.OFF
     }
 
     return when (type) {
@@ -124,7 +123,7 @@ fun ProviderSetting.convertTo(type: KClass<out ProviderSetting>): ProviderSettin
             id = this.id, enabled = this.enabled, name = this.name, models = this.models,
             balanceOption = this.balanceOption, builtIn = this.builtIn,
             description = this.description, shortDescription = this.shortDescription,
-            apiKey = apiKey, baseUrl = convertedBaseUrl, sessionAffinity = sessionAffinity
+            apiKey = apiKey, baseUrl = convertedBaseUrl
         )
         else -> error("Unsupported provider type: $type")
     }
@@ -434,7 +433,6 @@ private fun ProviderConfigureClaude(
         }
     }
 
-    SessionAffinityConfigure(provider.baseUrl, provider.sessionAffinity) { onEdit(provider.copy(sessionAffinity = it)) }
 }
 
 @Composable

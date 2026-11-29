@@ -40,7 +40,6 @@ import me.rerere.ai.provider.CacheRequestOutcome
 import me.rerere.ai.provider.observe
 import me.rerere.ai.provider.PromptCacheApi
 import me.rerere.ai.provider.observePromptCacheRequest
-import me.rerere.ai.provider.withSessionAffinity
 import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.Model
@@ -320,7 +319,6 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             .addHeader("x-api-key", keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString()))
             .addHeader("anthropic-version", ANTHROPIC_VERSION)
             .configureReferHeaders(providerSetting.baseUrl)
-            .withSessionAffinity(providerSetting, params)
             .build()
 
         Log.i(TAG, "generateText: ${json.encodeToString(requestBody)}")
@@ -379,7 +377,6 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             .addHeader("anthropic-version", ANTHROPIC_VERSION)
             .addHeader("Content-Type", "application/json")
             .configureReferHeaders(providerSetting.baseUrl)
-            .withSessionAffinity(providerSetting, params)
             .build()
 
         Log.i(TAG, "streamText: ${json.encodeToString(requestBody)}")

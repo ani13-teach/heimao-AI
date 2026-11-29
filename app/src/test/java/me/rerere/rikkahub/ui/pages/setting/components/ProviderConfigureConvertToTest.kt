@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.setting.components
 
 import me.rerere.ai.provider.BalanceOption
+import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.SessionAffinityMode
@@ -87,16 +88,19 @@ class ProviderConfigureConvertToTest {
     }
 
     @Test
-    fun `switching OpenAI and Claude protocol preserves routing opt in and format`() {
+    fun `switching to Claude uses cache defaults and switching back uses OpenAI routing default`() {
         for (mode in SessionAffinityMode.entries) {
             val original = ProviderSetting.OpenAI(baseUrl = "https://relay.example/v1", sessionAffinity = mode)
             val claude = original.convertTo(ProviderSetting.Claude::class) as ProviderSetting.Claude
-            assertEquals(mode, claude.sessionAffinity)
+            assertTrue(claude.promptCaching)
+            assertEquals(ClaudePromptCacheTtl.FIVE_MINUTES, claude.promptCacheTtl)
             val openai = claude.convertTo(ProviderSetting.OpenAI::class) as ProviderSetting.OpenAI
-            assertEquals(mode, openai.sessionAffinity)
+            assertEquals(SessionAffinityMode.OFF, openai.sessionAffinity)
         }
         val google = ProviderSetting.Google(baseUrl = "https://relay.example/v1beta")
-        assertEquals(SessionAffinityMode.OFF, (google.convertTo(ProviderSetting.Claude::class) as ProviderSetting.Claude).sessionAffinity)
+        val claude = google.convertTo(ProviderSetting.Claude::class) as ProviderSetting.Claude
+        assertTrue(claude.promptCaching)
+        assertEquals(ClaudePromptCacheTtl.FIVE_MINUTES, claude.promptCacheTtl)
     }
 
     @Test

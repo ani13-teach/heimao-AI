@@ -71,6 +71,14 @@ data class Conversation(
         return messageNodes.firstOrNull { node -> node.messages.any { it.id == messageId } }
     }
 
+    internal fun regenerationRange(messageId: Uuid): IntRange {
+        val index = messageNodes.indexOfFirst { node -> node.messages.any { it.id == messageId } }
+        require(index >= 0) { "Message not found" }
+        val message = messageNodes[index].currentMessage
+        check(message.id == messageId) { "Message is no longer selected" }
+        return if (message.role == MessageRole.USER) 0..index else 0..<index
+    }
+
     fun updateCurrentMessages(messages: List<UIMessage>): Conversation {
         val newNodes = messageNodes.toMutableList()
         messages.forEach { message ->

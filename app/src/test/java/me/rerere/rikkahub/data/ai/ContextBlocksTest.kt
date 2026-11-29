@@ -52,7 +52,7 @@ class ContextBlocksTest {
         assertTrue(activeContextBlocks(sourceEdit, sourceEdit.currentMessages, listOf(b)).isEmpty())
         assertTrue(activeContextBlocks(c.copy(assistantId = Uuid.random()), c.currentMessages, listOf(b)).isEmpty())
         assertTrue(activeContextBlocks(c.copy(id = Uuid.random()), c.currentMessages, listOf(b)).isEmpty())
-        assertTrue(activeContextBlocks(c, c.currentMessages, listOf(b.copy(formatVersion = 3))).isEmpty())
+        assertTrue(activeContextBlocks(c, c.currentMessages, listOf(b.copy(formatVersion = 4))).isEmpty())
         val fork = c.copy(messageNodes = c.messageNodes.map { it.copy(id = Uuid.random()) })
         assertTrue(activeContextBlocks(fork, fork.currentMessages, listOf(b)).isEmpty())
         val nodes = c.messageNodes.toMutableList()
@@ -215,7 +215,7 @@ class ContextBlocksTest {
         var calls = 0
         val result = compact(c, p, target = target(p, old)) { _, _ -> calls++; "f" }
         assertEquals(1, result.blocks.size)
-        assertEquals(2, result.blocks.single().formatVersion)
+        assertEquals(3, result.blocks.single().formatVersion)
         assertTrue(calls in 1..16)
         assertEquals(old.map { it.id }, result.blocks.single().sources.map { it.messageId })
         assertEquals(messages, c.currentMessages)
@@ -307,7 +307,7 @@ class ContextBlocksTest {
             assertFalse(input.contains("third question"))
             "merged facts"
         }
-        assertEquals(2, result.blocks.single().formatVersion)
+        assertEquals(3, result.blocks.single().formatVersion)
         assertEquals(messages.take(6).map { it.id }, result.blocks.single().sources.map { it.messageId })
         assertEquals(result.blocks, result.activeBlocks)
         assertEquals(result.blocks, activeContextBlocks(c, messages, old + result.blocks))
@@ -316,7 +316,7 @@ class ContextBlocksTest {
         assertEquals(listOf(result.blocks.single().id) + messages.drop(6).map { it.id }, projected.map { it.id })
     }
 
-    @Test fun `legacy marker stays stable until actual trigger and then becomes v2`() = runBlocking {
+    @Test fun `legacy marker stays stable until actual trigger and then becomes v3`() = runBlocking {
         val original = turn("old") + turn("recent") + UIMessage.user("now")
         val saved = original.mapIndexed { index, message -> if (index == 1) message.copy(contextCompression =
             ContextCompression(contextSourceHash(original.take(2)), "legacy facts")) else message }
@@ -332,7 +332,7 @@ class ContextBlocksTest {
             assertFalse(input.contains("old question"))
             "f"
         }
-        assertEquals(2, result.blocks.single().formatVersion)
+        assertEquals(3, result.blocks.single().formatVersion)
         assertEquals(result.blocks, result.activeBlocks)
         assertEquals(saved, c.currentMessages)
     }
@@ -426,13 +426,14 @@ class ContextBlocksTest {
         assertEquals(messages, c.currentMessages)
     }
 
-    @Test fun `v2 snapshot serialization retains both immutable versions`() {
+    @Test fun `snapshot serialization retains all immutable versions`() {
         val c = conversation(turn("a") + turn("recent") + UIMessage.user("now"))
         val v1 = block(c, 0, 2)
         val v2 = v1.copy(id = Uuid.random(), formatVersion = 2, summary = "rolling facts")
         val codec = kotlinx.serialization.json.Json
         val serializer = kotlinx.serialization.builtins.ListSerializer(ContextBlock.serializer())
-        val saved = listOf(v1, v2)
+        val v3 = v2.copy(id = Uuid.random(), formatVersion = 3, summary = "business facts")
+        val saved = listOf(v1, v2, v3)
         assertEquals(saved, codec.decodeFromString(serializer, codec.encodeToString(serializer, saved)))
     }
 

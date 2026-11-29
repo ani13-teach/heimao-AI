@@ -318,7 +318,7 @@ internal class McpSessionRegistry(
             old.copy(
                 mcpServers = old.mcpServers.map { storedConfig ->
                     if (storedConfig.id != connectionConfig.id) return@map storedConfig
-                    val tools = mergeTools(storedConfig.commonOptions.tools, serverTools)
+                    val tools = mergeMcpTools(storedConfig.commonOptions.tools, serverTools)
                     storedConfig.clone(commonOptions = storedConfig.commonOptions.copy(tools = tools))
                         .also { updatedConfig = it }
                 }
@@ -496,20 +496,20 @@ private fun McpServerConfig.resolvedHeaders(): List<Pair<String, String>> {
     }
 }
 
-private fun mergeTools(storedTools: List<McpTool>, serverTools: List<Tool>): List<McpTool> {
+internal fun mergeMcpTools(storedTools: List<McpTool>, serverTools: List<Tool>): List<McpTool> {
     val toolsByName = storedTools.associateBy { it.name }
     return serverTools.map { serverTool ->
         toolsByName[serverTool.name]?.copy(
             description = serverTool.description,
-            inputSchema = serverTool.inputSchema.toSchema(),
+            inputSchema = serverTool.inputSchema.toInputSchema(),
         ) ?: McpTool(
             name = serverTool.name,
             description = serverTool.description,
             enable = true,
-            inputSchema = serverTool.inputSchema.toSchema(),
+            inputSchema = serverTool.inputSchema.toInputSchema(),
         )
     }
 }
 
-private fun ToolSchema.toSchema(): InputSchema =
+internal fun ToolSchema.toInputSchema(): InputSchema =
     InputSchema.Obj(properties = properties ?: JsonObject(emptyMap()), required = required)

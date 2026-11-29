@@ -50,8 +50,8 @@ android {
         applicationId = "me.rerere.rikkahub"
         minSdk = 26
         targetSdk = 37
-        versionCode = 207
-        versionName = "2.4.39"
+        versionCode = 214
+        versionName = "2.4.46"
         buildConfigField("String", "PYTHON_VERSION", "\"$pythonRuntimeVersion\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -71,28 +71,45 @@ class PromptCachePolicyTest {
     }
 
     @Test
-    fun `Claude route headers are opt in independent of caching and preserve all manual formats`() {
+    fun `Claude requests preserve manual headers without adding route headers`() {
         fun request(provider: ProviderSetting, p: TextGenerationParams = params) = Request.Builder()
             .url("https://relay.example/v1/messages")
             .header("X-Session-Id", "manual-router")
             .header("SESSION_ID", "manual-session")
             .withSessionAffinity(provider, p).build()
         val claude = ProviderSetting.Claude(baseUrl = "https://relay.example/v1")
-        assertNull(request(claude).header("x-session-affinity"))
-        assertNull(request(claude.copy(promptCaching = true)).header("x-session-affinity"))
         for (caching in listOf(false, true)) {
-            val enabled = claude.copy(promptCaching = caching, sessionAffinity = SessionAffinityMode.OPENAI)
-            val req = request(enabled, params.copy(model = params.model.copy(promptCacheKeyEnabled = false)))
+            val req = request(claude.copy(promptCaching = caching))
             assertEquals(listOf("manual-session"), req.headers.values("session_id"))
-            assertEquals(key, req.header("x-session-affinity"))
-            assertEquals(key, req.header("x-client-request-id"))
-            assertNull(request(enabled, params.copy(promptCacheKey = null)).header("x-session-affinity"))
+            assertEquals(listOf("manual-router"), req.headers.values("x-session-id"))
+            assertNull(req.header("x-session-affinity"))
+            assertNull(req.header("x-client-request-id"))
         }
-        val router = request(claude.copy(sessionAffinity = SessionAffinityMode.OPENROUTER))
-        assertEquals(listOf("manual-router"), router.headers.values("x-session-id"))
-        assertNull(router.header("x-session-affinity"))
-        assertNull(request(ProviderSetting.Claude(sessionAffinity = SessionAffinityMode.OPENAI)).header("x-session-affinity"))
+        assertNull(request(ProviderSetting.Claude()).header("x-session-affinity"))
         assertNull(request(ProviderSetting.Google()).header("x-session-affinity"))
+    }
+
+    @Test
+    fun `Claude cache defaults and saved choices survive serialization and copying`() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        for (provider in listOf(ProviderSetting.Claude(), json.decodeFromString<ProviderSetting.Claude>("{}"))) {
+            assertTrue(provider.promptCaching)
+            assertEquals(ClaudePromptCacheTtl.FIVE_MINUTES, provider.promptCacheTtl)
+        }
+        for (caching in listOf(false, true)) {
+            for (ttl in ClaudePromptCacheTtl.entries) {
+                val saved = """{"promptCaching":$caching,"promptCacheTtl":"${if (ttl == ClaudePromptCacheTtl.ONE_HOUR) "1h" else "5m"}","sessionAffinity":"OPENAI"}"""
+                val configured = json.decodeFromString<ProviderSetting.Claude>(saved)
+                assertEquals(caching, configured.promptCaching)
+                assertEquals(ttl, configured.promptCacheTtl)
+                val encoded = json.encodeToString(ProviderSetting.Claude.serializer(), configured)
+                assertFalse(encoded.contains("sessionAffinity"))
+                assertEquals(configured, json.decodeFromString<ProviderSetting.Claude>(encoded))
+                val renamed = configured.copyProvider(name = "renamed") as ProviderSetting.Claude
+                assertEquals(caching, renamed.promptCaching)
+                assertEquals(ttl, renamed.promptCacheTtl)
+            }
+        }
     }
 
     @Test
@@ -108,13 +125,6 @@ class PromptCachePolicyTest {
             assertEquals(configured, json.decodeFromString<ProviderSetting.OpenAI>(json.encodeToString(ProviderSetting.OpenAI.serializer(), configured)))
         }
         assertEquals(SessionAffinityMode.OFF, provider.sessionAffinity)
-        val claude = json.decodeFromString<ProviderSetting.Claude>("{}")
-        assertEquals(SessionAffinityMode.OFF, claude.sessionAffinity)
-        for (mode in SessionAffinityMode.entries) {
-            val configured = claude.copy(promptCaching = true, sessionAffinity = mode)
-            assertEquals(configured, json.decodeFromString<ProviderSetting.Claude>(json.encodeToString(ProviderSetting.Claude.serializer(), configured)))
-            assertEquals(mode, (configured.copyProvider(name = "renamed") as ProviderSetting.Claude).sessionAffinity)
-        }
         assertNull(json.decodeFromString<Model>("{}").promptCacheKeyEnabled)
         assertFalse(json.encodeToString(TextGenerationParams.serializer(), params).contains(key))
         assertEquals(provider, json.decodeFromString<ProviderSetting.OpenAI>(json.encodeToString(ProviderSetting.OpenAI.serializer(), provider)))

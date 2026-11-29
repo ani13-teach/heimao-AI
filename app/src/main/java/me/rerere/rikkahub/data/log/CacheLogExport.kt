@@ -6,7 +6,7 @@ import me.rerere.ai.provider.CacheReadAssessment
 
 @Serializable
 data class CacheDiagnosticExport(
-    val schemaVersion: Int = 3,
+    val schemaVersion: Int = 5,
     val exportedAt: Long,
     val versionName: String,
     val versionCode: Int,
@@ -37,7 +37,9 @@ object CacheLogExport {
             lastRecordAt = selected.lastOrNull()?.timestamp,
             requestCount = requests.size,
             assessments = requests.groupingBy { it.assessment }.eachCount(),
-            missingPreviousRequestIds = requests.mapNotNull { it.comparison.previousRequestId }
+            missingPreviousRequestIds = requests.flatMap { listOfNotNull(
+                it.comparison.previousRequestId, it.successfulCacheReference?.comparison?.previousRequestId,
+            ) }
                 .filterNot { it in ids }.distinct(),
             stepSummaries = summarizeCacheLogs(selected),
             entries = selected,

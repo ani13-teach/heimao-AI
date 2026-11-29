@@ -21,7 +21,7 @@ class ClaudeCurrentCacheBoundaryTest {
 
     private fun request(
         prompt: LogicalPrompt = this.prompt,
-        setting: ProviderSetting.Claude = ProviderSetting.Claude(promptCaching = true),
+        setting: ProviderSetting.Claude = ProviderSetting.Claude(),
         custom: List<CustomBody> = emptyList(),
         messages: List<UIMessage> = prompt.toMessages(),
         stream: Boolean = false,
@@ -43,6 +43,17 @@ class ClaudeCurrentCacheBoundaryTest {
             request[field]?.jsonArray.orEmpty().count { it.jsonObject["cache_control"] is JsonObject }
         } + blocks(request).count { it["cache_control"] is JsonObject } +
             if (request["cache_control"] is JsonObject) 1 else 0
+
+    @Test
+    fun `default settings add five minute cache boundaries for both transports`() {
+        for (stream in listOf(false, true)) {
+            val body = request(stream = stream)
+            assertEquals(4, count(body))
+            val controls = body["system"]!!.jsonArray.map { it.jsonObject["cache_control"] } +
+                blocks(body).map { it["cache_control"] }
+            controls.filterNotNull().forEach { assertEquals(automatic, it) }
+        }
+    }
 
     @Test
     fun `top level automatic caching reserves fourth slot without moving original three boundaries`() {

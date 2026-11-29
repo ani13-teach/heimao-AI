@@ -693,32 +693,26 @@ class ChatService(
         useNextAggregateModel: Boolean = false,
     ) {
         val session = getOrCreateSession(conversationId)
-        session.getJob()?.cancel()
+        val previousJob = session.getJob()
+        previousJob?.cancel()
 
         val job = launchGenerationJob(
             conversationId = conversationId,
             keepAliveInBackground = message.role == MessageRole.USER || regenerateAssistantMsg,
         ) {
             try {
+                previousJob?.join()
+                session.awaitInitialized()
                 val conversation = session.state.value
 
                 if (message.role == MessageRole.USER) {
-                    // 如果是用户消息，则截止到当前消息
-                    val node = conversation.getMessageNodeByMessage(message)
-                    val indexAt = conversation.messageNodes.indexOf(node)
-                    val newConversation = conversation.copy(
-                        messageNodes = conversation.messageNodes.subList(0, indexAt + 1)
-                    )
-                    saveConversation(conversationId, newConversation)
-                    handleMessageComplete(conversationId)
+                    handleMessageComplete(conversationId, messageRange = conversation.regenerationRange(message.id))
                 } else {
                     if (regenerateAssistantMsg) {
-                        val node = conversation.getMessageNodeByMessage(message)
-                        val nodeIndex = conversation.messageNodes.indexOf(node)
                         val aggregateId = if (useNextAggregateModel) message.aggregateModelId else null
                         val nextModelId = if (useNextAggregateModel) message.aggregateNextModelId else null
                         if (useNextAggregateModel) check(aggregateId != null && nextModelId != null) { "没有可用的下一个模型" }
-                        val range = if (useNextAggregateModel) aggregateRetryRange(conversation, message) else 0..<nodeIndex
+                        val range = if (useNextAggregateModel) aggregateRetryRange(conversation, message) else conversation.regenerationRange(message.id)
                         handleMessageComplete(
                             conversationId, messageRange = range,
                             selectedModelId = aggregateId, aggregateStartModelId = nextModelId,
@@ -730,6 +724,7 @@ class ChatService(
 
                 _generationDoneFlow.emit(conversationId)
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 addError(e, conversationId, title = context.getString(R.string.error_title_regenerate_message))
             }
         }
@@ -1178,8 +1173,8 @@ class ChatService(
 
             // Recover persisted executions before invalid-message pruning or tool resumption.
             recoverRunningCodemode(conversationId)
-            // check invalid messages
-            checkInvalidMessages(conversationId)
+            // 重试保留旧回答及其未完成工具，只在正常续写前清理无效消息。
+            if (messageRange == null) checkInvalidMessages(conversationId)
 
             // Prepare selected historical conversations without persisting them as visible messages.
             val session = getOrCreateSession(conversationId)

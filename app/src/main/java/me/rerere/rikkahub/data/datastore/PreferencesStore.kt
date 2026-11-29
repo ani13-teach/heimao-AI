@@ -137,6 +137,7 @@ internal fun MutablePreferences.writeSettings(settings: Settings) {
     this[SettingsStore.AUTO_COMPRESSION_TARGET_TOKENS] = settings.autoCompressionTargetTokens
 
     this[SettingsStore.PROVIDERS] = JsonInstant.encodeToString(settings.providers)
+    this[SettingsStore.DELETED_DEFAULT_PROVIDER_IDS] = JsonInstant.encodeToString(settings.deletedDefaultProviderIds)
 
     this[SettingsStore.ASSISTANTS] = JsonInstant.encodeToString(settings.assistants)
     this[SettingsStore.SELECT_ASSISTANT] = settings.assistantId.toString()
@@ -218,6 +219,7 @@ class SettingsStore(
 
         // 提供商
         val PROVIDERS = stringPreferencesKey("providers")
+        val DELETED_DEFAULT_PROVIDER_IDS = stringPreferencesKey("deleted_default_provider_ids")
 
         // 助手
         val SELECT_ASSISTANT = stringPreferencesKey("select_assistant")
@@ -302,6 +304,7 @@ class SettingsStore(
                     JsonInstant.decodeFromString(it)
                 } ?: emptyList(),
                 providers = JsonInstant.decodeFromString(preferences[PROVIDERS] ?: "[]"),
+                deletedDefaultProviderIds = JsonInstant.decodeFromString(preferences[DELETED_DEFAULT_PROVIDER_IDS] ?: "[]"),
                 assistants = JsonInstant.decodeFromString(preferences[ASSISTANTS] ?: "[]"),
                 dynamicColor = preferences[DYNAMIC_COLOR] != false,
                 themeId = preferences[THEME_ID] ?: PresetThemes[0].id,
@@ -347,25 +350,7 @@ class SettingsStore(
             )
         }
         .map {
-            var providers = it.providers.ifEmpty { DEFAULT_PROVIDERS }.toMutableList()
-            DEFAULT_PROVIDERS.forEach { defaultProvider ->
-                if (providers.none { it.id == defaultProvider.id }) {
-                    providers.add(defaultProvider.copyProvider())
-                }
-            }
-            providers = providers.map { provider ->
-                val defaultProvider = DEFAULT_PROVIDERS.find { it.id == provider.id }
-                if (defaultProvider != null) {
-                    provider.copyProvider(
-                        name = if (
-                            defaultProvider.id == DEFAULT_BRANDED_PROVIDER_ID && provider.name == "RikkaHub"
-                        ) defaultProvider.name else provider.name,
-                        builtIn = defaultProvider.builtIn,
-                        description = defaultProvider.description,
-                        shortDescription = defaultProvider.shortDescription,
-                    )
-                } else provider
-            }.toMutableList()
+            val providers = it.resolveDefaultProviders().providers
             val assistants = it.assistants.ifEmpty { DEFAULT_ASSISTANTS }.toMutableList()
             DEFAULT_ASSISTANTS.forEach { defaultAssistant ->
                 if (assistants.none { it.id == defaultAssistant.id }) {
@@ -555,6 +540,35 @@ class SettingsStore(
     }
 }
 
+internal fun Settings.deleteProvider(id: Uuid): Settings = copy(
+    providers = providers.filterNot { it.id == id },
+    deletedDefaultProviderIds = if (DEFAULT_PROVIDERS.any { it.id == id }) {
+        deletedDefaultProviderIds + id
+    } else deletedDefaultProviderIds,
+)
+
+internal fun Settings.resolveDefaultProviders(): Settings {
+    val resolved = providers.toMutableList()
+    DEFAULT_PROVIDERS.forEach { defaultProvider ->
+        if (defaultProvider.id !in deletedDefaultProviderIds && resolved.none { it.id == defaultProvider.id }) {
+            resolved.add(defaultProvider.copyProvider())
+        }
+    }
+    return copy(providers = resolved.map { provider ->
+        val defaultProvider = DEFAULT_PROVIDERS.find { it.id == provider.id }
+        if (defaultProvider != null) {
+            provider.copyProvider(
+                name = if (
+                    defaultProvider.id == DEFAULT_BRANDED_PROVIDER_ID && provider.name == "RikkaHub"
+                ) defaultProvider.name else provider.name,
+                builtIn = defaultProvider.builtIn,
+                description = defaultProvider.description,
+                shortDescription = defaultProvider.shortDescription,
+            )
+        } else provider
+    })
+}
+
 internal fun Settings.resolveLegacyModelTransports(): Settings {
     if (providers.none { provider -> provider.models.any { it.streamOutput == null } }) {
         return this
@@ -640,6 +654,7 @@ data class Settings(
     val autoCompressionTargetTokens: Int = DEFAULT_AUTO_COMPRESSION_TARGET_TOKENS,
     val assistantId: Uuid = DEFAULT_ASSISTANT_ID,
     val providers: List<ProviderSetting> = DEFAULT_PROVIDERS,
+    val deletedDefaultProviderIds: Set<Uuid> = emptySet(),
     val assistants: List<Assistant> = DEFAULT_ASSISTANTS,
     val assistantTags: List<Tag> = emptyList(),
     val searchServices: List<SearchServiceOptions> = listOf(SearchServiceOptions.DEFAULT),

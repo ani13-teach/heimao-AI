@@ -11,6 +11,7 @@ import me.rerere.rikkahub.data.ai.transformers.timeReminderId
 import me.rerere.rikkahub.data.datastore.validateContextCompressionSettings
 import me.rerere.rikkahub.data.model.ContextBlock
 import me.rerere.rikkahub.data.model.ContextBlockSource
+import me.rerere.rikkahub.data.model.MemoryMode
 import me.rerere.rikkahub.data.model.Conversation
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -30,7 +31,7 @@ internal fun validContextBlocks(
     if (selected.map { it.first.messageId }.distinct().size != selected.size ||
         messages.map { it.id }.distinct().size != messages.size) return emptyList()
     return blocks.distinctBy { it.id }.filter { block ->
-            if (block.formatVersion !in 1..2 || block.conversationId != conversation.id ||
+            if (block.formatVersion !in 1..3 || block.conversationId != conversation.id ||
                 block.assistantId != conversation.assistantId || block.summary.isBlank() ||
                 block.sources.isEmpty()) return@filter false
             val start = selected.indexOfFirst { it.first == block.sources.first() }
@@ -49,7 +50,7 @@ internal fun validContextBlocks(
         }.sortedBy { block -> selected.indexOfFirst { it.first == block.sources.first() } }
 }
 
-/** Prefer covering v2 snapshots; an overlapping rejected block leaves its uncovered originals visible. */
+/** Prefer covering rolling snapshots; an overlapping rejected block leaves its uncovered originals visible. */
 internal fun activeContextBlocks(
     conversation: Conversation,
     messages: List<UIMessage>,
@@ -57,7 +58,7 @@ internal fun activeContextBlocks(
 ): List<ContextBlock> {
     val valid = validContextBlocks(conversation, messages, blocks)
     val occupied = mutableSetOf<ContextBlockSource>()
-    val priority = valid.filter { it.formatVersion == 2 }.sortedWith(
+    val priority = valid.filter { it.formatVersion >= 2 }.sortedWith(
         compareByDescending<ContextBlock> { it.sources.size }.thenByDescending { it.createdAt }.thenBy { it.id.toString() }
     ) + valid.filter { it.formatVersion == 1 }.sortedWith(
         compareBy<ContextBlock> { it.createdAt }.thenBy { it.id.toString() }
@@ -198,13 +199,15 @@ internal suspend fun prepareContextBlockPrompt(
     triggerTokens: Int,
     buildPrompt: suspend (List<ContextBlock>) -> LogicalPrompt,
     compactPrompt: suspend (LogicalPrompt, List<ContextBlock>) -> BlockCompactionResult,
+    memoryMode: MemoryMode? = null,
 ): BlockCompactionResult {
     if (triggerTokens == 0) {
         return BlockCompactionResult(buildPrompt(emptyList()), emptyList(), emptyList())
     }
-    val active = activeContextBlocks(conversation, messages, existingBlocks)
-    val legacy = legacyContextBlock(conversation, messages)
-    val projected = activeContextBlocks(conversation, messages, active + listOfNotNull(legacy))
+    val candidates = activeContextBlocks(conversation, messages, existingBlocks) +
+        listOfNotNull(legacyContextBlock(conversation, messages))
+    val safe = memoryMode?.let { memorySafeContextBlocks(messages, candidates, it) } ?: candidates
+    val projected = activeContextBlocks(conversation, messages, safe)
     return compactPrompt(buildPrompt(projected), projected)
 }
 
@@ -269,7 +272,7 @@ internal suspend fun compactContextBlocks(
         conversationId = conversation.id, assistantId = conversation.assistantId,
         sources = sources, sourceHash = contextSourceHash(source),
         prefixHash = contextSourceHash(conversation.currentMessages.take(prefixEnd)),
-        summary = "", formatVersion = 2,
+        summary = "", formatVersion = 3,
     )
     check(validContextBlocks(conversation, messages, listOf(emptyBlock.copy(summary = "validation"))).size == 1) {
         "压缩来源不是当前分支的连续原文"
@@ -301,8 +304,12 @@ internal suspend fun compactContextBlocks(
     val remainingBudget = targetTokens.toLong() - estimatePromptTokens(budgetPrompt) - 1
     check(remainingBudget > 0) { "系统、工具、记忆、近期两轮及已有摘要等必留内容已超出压缩目标" }
     val budget = remainingBudget.coerceAtMost(16_000L).toInt()
-    val rendered = renderCompressionHistory(projectContextBlocks(source, merged)
-        .filter { it.role != MessageRole.SYSTEM }.map { it.withoutCodemodeTrace() })
+    val rendered = renderCompressionHistory(projectMemoryMessages(
+        projectContextBlocks(source, memorySafeContextBlocks(source, merged, MemoryMode.OFF))
+            .filter { it.role != MessageRole.SYSTEM }
+            .map { it.withoutCodemodeTrace() },
+        MemoryMode.OFF,
+    ))
     check(rendered.isNotBlank()) { "历史消息没有可总结的内容，无法压缩上下文" }
     var calls = 0
     suspend fun summarizeChecked(input: String, outputBudget: Int): String {

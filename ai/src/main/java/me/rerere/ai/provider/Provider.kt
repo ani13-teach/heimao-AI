@@ -307,6 +307,9 @@ data class TextGenerationParams(
     @Transient val promptCacheKey: String? = null,
     @Transient val onPromptCacheSnapshot: ((PromptCacheSnapshot) -> Unit)? = null,
     @Transient val cacheDiagnostics: CacheRequestDiagnostics? = null,
+    @Transient val cacheAssistantContext: CacheAssistantContext? = null,
+    /** Compared in memory only; never copied into request records or HTTP bodies. */
+    @Transient val cacheAssistantSettingsSource: String? = null,
     @Transient val cacheAttempt: Int = 1,
 )
 

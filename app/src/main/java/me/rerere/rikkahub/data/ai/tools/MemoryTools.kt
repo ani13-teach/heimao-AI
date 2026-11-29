@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.data.ai.tools
 
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -40,8 +39,12 @@ internal fun parseMemoryToolCallTarget(input: JsonElement): MemoryToolCallTarget
     )
 }
 
+internal fun AssistantMemory.toOrdinaryMemoryJson(): JsonObject = buildJsonObject {
+    put("id", id)
+    put("content", content)
+}
+
 fun buildMemoryTools(
-    json: Json,
     onCreation: suspend (String) -> AssistantMemory,
     onUpdate: suspend (Int, String) -> AssistantMemory,
     onDelete: suspend (Int) -> Unit
@@ -98,13 +101,13 @@ fun buildMemoryTools(
             val payload = when (action) {
                 "create" -> {
                     val content = params["content"]?.jsonPrimitive?.contentOrNull ?: error("content is required")
-                    json.encodeToJsonElement(AssistantMemory.serializer(), onCreation(content))
+                    onCreation(content).toOrdinaryMemoryJson()
                 }
 
                 "edit" -> {
                     val id = params["id"]?.jsonPrimitive?.intOrNull ?: error("id is required")
                     val content = params["content"]?.jsonPrimitive?.contentOrNull ?: error("content is required")
-                    json.encodeToJsonElement(AssistantMemory.serializer(), onUpdate(id, content))
+                    onUpdate(id, content).toOrdinaryMemoryJson()
                 }
 
                 "delete" -> {

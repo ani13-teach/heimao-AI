@@ -11,7 +11,7 @@ import me.rerere.rikkahub.data.model.MemoryMode
 internal fun layeredMemoryFailureOutput(mode: MemoryMode, toolName: String, error: Throwable): String? =
     if (mode == MemoryMode.LAYERED && toolName in mode.toolNames) boundedLayeredMemoryError(error) else null
 
-/** Memory policy affects new request sections only, never historical tool results. */
+/** Apply memory mode to request sections without changing stored conversation messages. */
 internal fun buildMemoryGenerationPrompt(
     memoryMode: MemoryMode,
     tools: List<Tool>,
@@ -27,16 +27,17 @@ internal fun buildMemoryGenerationPrompt(
     val ordinary = memoryMode == MemoryMode.ORDINARY
     val stableMemory = ordinary && appendOnlyMemory && claudeMemoryCacheBlocks != null
     val patches = claudeMemoryPatches.ifEmpty { memoryDelta }
-    val latestUserIndex = conversationMessages.latestRealUserIndex()
+    val conversation = projectMemoryMessages(conversationMessages, memoryMode)
+    val latestUserIndex = conversation.latestRealUserIndex()
     return LogicalPrompt(
-        tools = tools,
-        system = stableSystems,
+        tools = tools.forMemoryMode(memoryMode),
+        system = projectMemoryMessages(stableSystems, memoryMode),
         history = if (latestUserIndex >= 0) {
-            conversationMessages.take(latestUserIndex)
+            conversation.take(latestUserIndex)
         } else {
-            conversationMessages
+            conversation
         },
-        transientContext = additionalContextMessages,
+        transientContext = projectMemoryMessages(additionalContextMessages, memoryMode),
         memorySnapshot = if (stableMemory) {
             claudeMemoryCacheBlocks.orEmpty().map { block ->
                 UIMessage.system(prompt = block.text).copy(isSynthetic = true)
@@ -53,9 +54,9 @@ internal fun buildMemoryGenerationPrompt(
         } else {
             emptyList()
         },
-        latestUser = conversationMessages.getOrNull(latestUserIndex),
+        latestUser = conversation.getOrNull(latestUserIndex),
         currentToolLoop = if (latestUserIndex >= 0) {
-            conversationMessages.drop(latestUserIndex + 1)
+            conversation.drop(latestUserIndex + 1)
         } else {
             emptyList()
         },

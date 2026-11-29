@@ -9,7 +9,10 @@ import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.validationError
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.deleteProvider
 import me.rerere.rikkahub.data.ai.mcp.McpManager
+import me.rerere.rikkahub.data.ai.mcp.migrateLegacyApiKey
+import me.rerere.rikkahub.data.ai.mcp.serverUrl
 import kotlin.uuid.Uuid
 
 class SettingVM(
@@ -64,6 +67,46 @@ class SettingVM(
                     mcpServers = settings.mcpServers,
                 )
             }
+        }
+    }
+
+    fun saveMcpServer(config: me.rerere.rikkahub.data.ai.mcp.McpServerConfig) {
+        viewModelScope.launch {
+            val migrated = config.migrateLegacyApiKey()
+            settingsStore.transformLatest { current ->
+                val stored = current.mcpServers.find { it.id == migrated.id }?.migrateLegacyApiKey()
+                val sameService = stored != null && stored.serverUrl == migrated.serverUrl && stored::class == migrated::class
+                val editedTools = migrated.commonOptions.tools.associateBy { it.name }
+                val tools = if (sameService) stored!!.commonOptions.tools.map { tool ->
+                    editedTools[tool.name]?.let { tool.copy(enable = it.enable, needsApproval = it.needsApproval, retryOnKeyFailure = it.retryOnKeyFailure) } ?: tool
+                } else if (stored == null) migrated.commonOptions.tools else emptyList()
+                val saved = migrated.clone(commonOptions = migrated.commonOptions.copy(tools = tools))
+                current.copy(mcpServers = if (stored == null) current.mcpServers + saved else current.mcpServers.map {
+                    if (it.id == saved.id) saved else it
+                })
+            }
+        }
+    }
+
+    fun deleteMcpServer(id: Uuid) {
+        viewModelScope.launch {
+            settingsStore.transformLatest { current -> current.copy(mcpServers = current.mcpServers.filterNot { it.id == id }) }
+        }
+    }
+
+    fun importMcpServers(configs: List<me.rerere.rikkahub.data.ai.mcp.McpServerConfig>) {
+        viewModelScope.launch {
+            settingsStore.transformLatest { current ->
+                val names = current.mcpServers.mapTo(mutableSetOf()) { it.commonOptions.name }
+                current.copy(mcpServers = current.mcpServers + configs.filter { names.add(it.commonOptions.name) }.map { it.migrateLegacyApiKey() })
+            }
+        }
+    }
+
+    fun deleteProvider(id: Uuid, onDeleted: () -> Unit = {}) {
+        viewModelScope.launch {
+            settingsStore.transformLatest { it.deleteProvider(id) }
+            onDeleted()
         }
     }
 

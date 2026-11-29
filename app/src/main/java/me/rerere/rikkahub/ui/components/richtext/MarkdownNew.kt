@@ -76,7 +76,6 @@ import me.rerere.rikkahub.ui.components.table.DataTable
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.theme.JetbrainsMono
 import me.rerere.rikkahub.utils.toDp
-import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.html.HtmlGenerator
 import org.intellij.markdown.parser.MarkdownParser
 import org.jsoup.Jsoup
@@ -107,12 +106,12 @@ private fun preProcess(content: String): String {
 // ---- HTML generation ----
 
 private val flavour by lazy {
-    GFMFlavourDescriptor(makeHttpsAutoLinks = true, useSafeLinks = true)
+    ChatMarkdownFlavourDescriptor()
 }
 
 private val parser by lazy { MarkdownParser(flavour) }
 
-private fun generateMarkdownHtml(content: String): String {
+internal fun generateMarkdownHtml(content: String): String {
     val preprocessed = preProcess(content)
     val tree = parser.buildMarkdownTreeFromString(preprocessed)
     return HtmlGenerator(preprocessed, tree, flavour).generateHtml()
@@ -832,7 +831,7 @@ private fun AnnotatedString.Builder.appendHtmlInlineNode(
     }
 }
 
-private fun AnnotatedString.Builder.appendHtmlInlineElement(
+internal fun AnnotatedString.Builder.appendHtmlInlineElement(
     element: Element,
     colorScheme: androidx.compose.material3.ColorScheme,
     inlineContents: MutableMap<String, InlineTextContent>,

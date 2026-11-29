@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SheetValue
@@ -146,7 +148,13 @@ private fun AggregateModelEditor(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         ),
+        sheetGesturesEnabled = selecting == null,
+        properties = ModalBottomSheetProperties(
+            shouldDismissOnBackPress = selecting == null,
+            shouldDismissOnClickOutside = selecting == null,
+        ),
     ) {
+        BackHandler(enabled = selecting != null) { selecting = null }
         Column(
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.9f).imePadding().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -154,6 +162,7 @@ private fun AggregateModelEditor(
             Text(if (selecting == null) "编辑聚合模型" else "选择模型", style = MaterialTheme.typography.titleLarge)
             val selection = selecting
             if (selection != null) {
+                val adding = selection == -1
                 OutlinedTextField(
                     value = query, onValueChange = { query = it },
                     label = { Text("搜索供应商、模型名称或 ID") },
@@ -162,23 +171,24 @@ private fun AggregateModelEditor(
                 val candidates = settings.providers.filter { it.enabled }.flatMap { provider ->
                     provider.models.filter { model ->
                         model.type == ModelType.CHAT && model.findProvider(settings.providers)?.enabled == true &&
-                            (model.id !in ids || ids.getOrNull(selection) == model.id) &&
+                            (adding || model.id !in ids || ids.getOrNull(selection) == model.id) &&
                             "${provider.name} ${model.displayName} ${model.modelId}".contains(query.trim(), true)
                     }.map { provider to it }
                 }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (candidates.isEmpty()) item { Text("没有符合条件的可用模型") }
                     items(candidates, key = { it.second.id }) { (provider, model) ->
-                        Card(Modifier.fillMaxWidth().clickable {
+                        val selected = if (adding) model.id in ids else ids.getOrNull(selection) == model.id
+                        Card(Modifier.fillMaxWidth().clickable(enabled = !selected) {
                             ids = ids.toMutableList().apply {
-                                if (selection < size) set(selection, model.id) else add(model.id)
+                                if (adding) add(model.id) else set(selection, model.id)
                             }
-                            selecting = null
                         }) {
                             Column(Modifier.padding(12.dp)) {
                                 Text(provider.name)
                                 Text(model.modelId, style = MaterialTheme.typography.bodyMedium)
                                 if (model.displayName != model.modelId && model.displayName.isNotBlank()) Text(model.displayName)
+                                if (selected) Text(if (adding) "已添加" else "已选", color = MaterialTheme.colorScheme.primary)
                             }
                         }
                     }
@@ -222,7 +232,7 @@ private fun AggregateModelEditor(
                         }
                     }
                 }
-                Button(onClick = { selecting = ids.size; query = "" }, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = { selecting = -1; query = "" }, modifier = Modifier.fillMaxWidth()) {
                     Text("添加模型")
                 }
                 if (error != null) Text(error, color = MaterialTheme.colorScheme.error)

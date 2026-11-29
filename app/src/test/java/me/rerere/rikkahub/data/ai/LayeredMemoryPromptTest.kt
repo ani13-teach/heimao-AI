@@ -134,18 +134,18 @@ class LayeredMemoryPromptTest {
     }
 
     @Test
-    fun `history and current tool results stay unchanged across mode and scope changes`() {
+    fun `layered history is sent only while layered memory is enabled`() {
         val oldQuestion = UIMessage.user("Old question")
         val oldRead = historicalRead("OLD SCOPE RESULT")
         val latestRead = historicalRead("CURRENT RESULT")
         val conversation = listOf(oldQuestion, oldRead, question, latestRead)
         for (mode in MemoryMode.entries) {
             val request = prompt(mode, conversation = conversation)
-            assertEquals(listOf(oldQuestion, oldRead), request.history)
-            assertSame(oldRead, request.history.last())
+            val expectedOld = if (mode == MemoryMode.LAYERED) oldRead else oldRead.copy(parts = emptyList())
+            val expectedCurrent = if (mode == MemoryMode.LAYERED) latestRead else latestRead.copy(parts = emptyList())
+            assertEquals(listOf(oldQuestion, expectedOld), request.history)
             assertSame(question, request.latestUser)
-            assertEquals(listOf(latestRead), request.currentToolLoop)
-            assertSame(latestRead, request.currentToolLoop.single())
+            assertEquals(listOf(expectedCurrent), request.currentToolLoop)
             assertEquals("OLD SCOPE RESULT", oldRead.getTools().single().output.single().let {
                 (it as UIMessagePart.Text).text
             })
@@ -168,7 +168,8 @@ class LayeredMemoryPromptTest {
             assertEquals(listOf(stableSystem, extraSystem), request.system)
             assertEquals(listOf(summary), request.history)
             assertSame(question, request.latestUser)
-            assertEquals(listOf(result, reminder), request.currentToolLoop)
+            val expectedResult = if (mode == MemoryMode.LAYERED) result else result.copy(parts = emptyList())
+            assertEquals(listOf(expectedResult, reminder), request.currentToolLoop)
         }
     }
 

@@ -466,23 +466,21 @@ class GenerationHandler(
 
             fun buildTools() = if (ModelAbility.TOOL !in model.abilities) emptyList() else buildList {
                 Log.i(TAG, "generateInternal: build tools($assistant)")
-                // 内置记忆工具名（仅记忆开启时受保护）；外部同名工具被过滤并告警，
-                // 保证内置工具的 scope/权限约束不被外部同名工具绕过。
-                val protectedNames = memoryMode.toolNames
+                // Reserve every built-in memory name across all modes.
+                val protectedNames = MEMORY_TOOL_NAMES
                 if (memoryMode != MemoryMode.OFF) {
                     val memoryTools = if (memoryMode == MemoryMode.LAYERED) {
                         layeredMemoryTools
                     } else {
                         buildMemoryTools(
-                            json = json,
                             onCreation = { content ->
                                 memoryRepo.addMemory(memoryAssistantId!!, content)
                             },
                             onUpdate = { id, content ->
-                                memoryRepo.updateContent(id, content)
+                                memoryRepo.updateContent(id, content, assistantId = memoryAssistantId!!)
                             },
                             onDelete = { id ->
-                                memoryRepo.deleteMemory(id)
+                                memoryRepo.deleteMemory(id, assistantId = memoryAssistantId!!)
                             }
                         )
                     }
@@ -1045,12 +1043,13 @@ class GenerationHandler(
             } else {
                 assistant.systemPrompt
             }
+        val promptMessages = projectMemoryMessages(messages, memoryMode)
         val stableSystemPrompt = buildString {
             if (!effectiveSystemPrompt.isNullOrBlank()) append(effectiveSystemPrompt)
             // Tool definitions and their prompt text are stable prefix material.
             tools.forEach { tool ->
                 appendLine()
-                append(tool.systemPrompt(model, messages))
+                append(tool.systemPrompt(model, promptMessages))
             }
             val parallelTools = tools.filter { it.supportsParallelCalls }.map { it.name }
             if (parallelTools.isNotEmpty()) {
@@ -1066,10 +1065,12 @@ class GenerationHandler(
             requestMessages.map { it.withoutCodemodeTrace() },
         ), supportsImages = me.rerere.ai.provider.Modality.IMAGE in model.inputModalities)
         suspend fun buildContextPrompt(blocks: List<ContextBlock>): LogicalPrompt {
+            val safeBlocks = memorySafeContextBlocks(messages, blocks, memoryMode)
             val transformed = transformContextBlockInput(buildList {
                 add(UIMessage.system(prompt = stableSystemPrompt).copy(isSynthetic = true))
                 addAll(contextMessages)
-            }, blocks) { input ->
+            }, safeBlocks) { projected ->
+                val input = projectMemoryMessages(projected, memoryMode)
                 input.transforms(
                     transformers = transformers,
                     context = context,
@@ -1098,6 +1099,7 @@ class GenerationHandler(
         }
         // 唯一请求入口：普通发送、重新生成和每一轮工具续跑均遵循全局压缩开关。
         val compaction = prepareContextBlockPrompt(
+            memoryMode = memoryMode,
             conversation = sourceConversation,
             messages = messages,
             existingBlocks = currentBlocks,
@@ -1144,6 +1146,13 @@ class GenerationHandler(
             promptCacheKey = cacheSessionKey,
             onPromptCacheSnapshot = if (chatLogStore.cacheDiagnosticsEnabled) { snapshot -> cacheSnapshot = snapshot } else null,
             cacheDiagnostics = cacheDiagnostics,
+            cacheAssistantSettingsSource = if (chatLogStore.cacheDiagnosticsEnabled) json.encodeToString(assistant) else null,
+            cacheAssistantContext = if (chatLogStore.cacheDiagnosticsEnabled) {
+                me.rerere.rikkahub.data.log.cacheAssistantContext(
+                    assistant, sourceConversation.id.toString(), settings,
+                    conversationSystemPrompt, conversationModeInjectionIds,
+                )
+            } else null,
         )
         val failoverActive = settings.chatFailoverEnabled && settings.chatFallbackModelIds[routePrimary.id].orEmpty().isNotEmpty()
         val policy = settings.toRetryPolicy()

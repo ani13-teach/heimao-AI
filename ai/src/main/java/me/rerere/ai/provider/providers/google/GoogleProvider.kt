@@ -61,6 +61,7 @@ import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
+import me.rerere.ai.util.httpResponseFailure
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.parseErrorDetail
@@ -328,37 +329,20 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 response: Response?
             ) {
                 response?.let { cacheCall?.response(it) }
-                var exception = t
-
-                t?.printStackTrace()
-                println("[onFailure] 发生错误: ${t?.message}")
-
-                try {
-                    if (t == null && response != null) {
-                        val bodyStr = response.body.stringSafe()
-                        bodyStr?.let { cacheCall?.wireEvent(it, "error") }
-                        if (!bodyStr.isNullOrEmpty()) {
-                            val bodyElement = json.parseToJsonElement(bodyStr)
-                            println(bodyElement)
-                            if (bodyElement is JsonObject) {
-                                exception = HttpException(
-                                    bodyElement["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-                                        ?: "unknown",
-                                    response.code,
-                                )
-                            }
-                        } else {
-                            exception = HttpException("Unknown error: ${response.code}", response.code)
-                        }
-                    }
-                } catch (e: Throwable) {
-                    e.printStackTrace()
-                    exception = e
-                } finally {
-                    val failure = exception ?: Exception("Stream failed")
-                    cacheCall?.finish(CacheRequestOutcome.FAILED, failure)
-                    close(failure)
+                val bodyStr = runCatching { response?.body?.stringSafe() }.getOrNull()
+                bodyStr?.let { cacheCall?.wireEvent(it, "error") }
+                val parsedError = bodyStr?.takeIf { it.isNotBlank() }?.let { body ->
+                    runCatching {
+                        json.parseToJsonElement(body).parseErrorDetail(response?.code)
+                    }.getOrNull()
                 }
+                val failure = parsedError ?: when {
+                    response != null && !response.isSuccessful -> httpResponseFailure(response, bodyStr)
+                    t != null -> t
+                    else -> httpResponseFailure(response, bodyStr)
+                }
+                cacheCall?.finish(CacheRequestOutcome.FAILED, failure)
+                close(failure)
             }
 
             override fun onClosed(eventSource: EventSource) {
@@ -486,10 +470,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                     })
                 })
             })
-        }
-        // Model BuiltIn Tools
-        // 目前不能和工具调用兼容
-        if (params.model.tools.isNotEmpty()) {
+        } else if (params.model.tools.isNotEmpty()) {
             put("tools", buildJsonArray {
                 params.model.tools.inPromptOrder().forEach { builtInTool ->
                     when (builtInTool) {
@@ -715,7 +696,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 buildJsonObject {
                     put("inlineData", buildJsonObject {
                         put("mimeType", encoded.mimeType)
-                        put("data", encoded.base64)
+                        put("data", encoded.base64.removePrefix("data:${encoded.mimeType};base64,"))
                     })
                     metadataAs<GoogleThoughtMetadata>()?.thoughtSignature?.let {
                         put("thoughtSignature", it)
@@ -760,67 +741,27 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
     }
 
     private fun UIMessagePart.Tool.toFunctionResponsePart() = buildJsonObject {
-            put("functionResponse", buildJsonObject {
-                put("name", toolName)
+        put("functionResponse", buildJsonObject {
+            put("name", toolName)
 
-                // 1. 拆分出纯文本部分
-                val textParts = output.filterIsInstance<UIMessagePart.Text>()
-                
-                // 2. 提取所有的多模态(图片/视频/音频)，并直接转为 Google 要求的格式
-                // 过滤出最终包含 inlineData 的数据块
-                val mediaGoogleParts = output
-                    .filter { it !is UIMessagePart.Text }
-                    .mapNotNull { it.toGooglePart() }
-                    .filter { it.containsKey("inlineData") } 
+            val textParts = output.filterIsInstance<UIMessagePart.Text>()
+            val mediaData = output.mapNotNull { it.toGooglePart()?.get("inlineData") }
 
-                // 3. 构建给模型看的结构化 response 节点
-                put("response", buildJsonObject {
-                    // 处理文本结果
-                    if (textParts.isNotEmpty()) {
-                        put(
-                            "result", 
-                            textParts.joinToString("\n") { it.text }
-                        )
-                    } else if (mediaGoogleParts.isEmpty()) {
-                        // 如果工具啥都没返回，给个兜底成功状态
-                        put("result", " ")
-                    }
+            put("response", buildJsonObject {
+                put("result", textParts.joinToString("\n") { it.text }.ifEmpty { " " })
+            })
 
-                    // 处理媒体数据（图片、音频、视频），打上 $ref 标签
-                    mediaGoogleParts.forEachIndexed { index, _ ->
-                        val refName = "media_ref_$index"
-                        put(refName, buildJsonObject {
-                            put("\$ref", refName)
+            if (mediaData.isNotEmpty()) {
+                putJsonArray("parts") {
+                    mediaData.forEach { data ->
+                        add(buildJsonObject {
+                            put("inlineData", data)
                         })
                     }
-                })
-
-                // 4. 将真实的 Base64 多媒体数据挂载到 parts 中，并建立指针绑定
-                if (mediaGoogleParts.isNotEmpty()) {
-                    putJsonArray("parts") {
-                        mediaGoogleParts.forEachIndexed { index, googlePart ->
-                            val refName = "media_ref_$index"
-                            val inlineData = googlePart["inlineData"]!!.jsonObject
-
-                            add(buildJsonObject {
-                                // 重新组装 inlineData，并在内部注入 displayName
-                                put("inlineData", buildJsonObject {
-                                    // 复制原有的 mimeType 和 data
-                                    inlineData.forEach { (k, v) -> put(k, v) }
-                                    // 添加能够让 $ref 认出它的唯一名称
-                                    put("displayName", refName)
-                                })
-                                
-                                // 保留可能存在的其他字段
-                                googlePart.forEach { (k, v) ->
-                                    if (k != "inlineData") put(k, v)
-                                }
-                            })
-                        }
-                    }
                 }
-            })
-        }
+            }
+        })
+    }
 
     private fun parseUsageMeta(jsonObject: JsonObject?): TokenUsage? =
         parseUsageMeta(jsonObject, model = null)

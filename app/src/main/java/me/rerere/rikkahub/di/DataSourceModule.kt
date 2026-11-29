@@ -200,7 +200,7 @@ val dataSourceModule = module {
         )
     }
 
-    single { McpManager(settingsStore = get(), appScope = get(), filesManager = get(), chatLogStore = get(), appEventBus = get()) }
+    single { McpManager(settingsStore = get(), appScope = get(), filesManager = get(), chatLogStore = get(), appEventBus = get(), context = get()) }
 
     single { ImageGenerationService(context = get(), providerManager = get(), filesManager = get()) }
 

@@ -12,6 +12,7 @@ data class McpCommonOptions(
     val headers: List<Pair<String, String>> = emptyList(),
     val tools: List<McpTool> = emptyList(),
     val oauth: McpOAuthState? = null,
+    val keyPool: McpKeyPoolConfig? = null,
 )
 
 /**
@@ -55,7 +56,8 @@ data class McpTool(
     val name: String = "",
     val description: String? = null,
     val inputSchema: InputSchema? = null,
-    val needsApproval: Boolean = false
+    val needsApproval: Boolean = false,
+    val retryOnKeyFailure: Boolean = name in setOf("tavily_search", "tavily_extract"),
 )
 
 @Serializable

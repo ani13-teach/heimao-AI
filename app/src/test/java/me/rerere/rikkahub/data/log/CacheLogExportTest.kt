@@ -33,7 +33,7 @@ class CacheLogExportTest {
             ChatLogEntry.Crash(600, "main", "Error", "private stack trace"),
         ), "version", 123, now = 3000)
         val decoded = Json.decodeFromString(CacheDiagnosticExport.serializer(), encoded)
-        assertEquals(3, decoded.schemaVersion)
+        assertEquals(5, decoded.schemaVersion)
         assertEquals(3000L, decoded.exportedAt)
         assertEquals(123, decoded.versionCode)
         assertEquals(1, decoded.requestCount)
@@ -85,6 +85,52 @@ class CacheLogExportTest {
         assertTrue(ChatLogLevel.ALL.allows(wire))
         assertFalse(ChatLogLevel.ERRORS_ONLY.allows(wire))
         assertFalse(ChatLogLevel.OFF.allows(display))
+    }
+
+    @Test
+    fun `export preserves staged evidence and identifies missing successful references`() {
+        var captured: CacheRequestRecord? = null
+        val diagnostics = CacheRequestDiagnostics(CacheWireTracker(), "session") { captured = it }
+        repeat(2) {
+            val call = diagnostics.begin(Request.Builder().url("https://relay.example").build(),
+                Json.parseToJsonElement("""{"messages":[{"role":"user","content":"private prompt"}]}""") as kotlinx.serialization.json.JsonObject,
+                ProviderSetting.Claude(), PromptCacheApi.CLAUDE, TextGenerationParams(Model()))!!
+            call.wireEvent("""{"type":"message_start","message":{"model":"returned-model","usage":{"input_tokens":10,"cache_read_input_tokens":60,"cache_creation_input_tokens":30}}}""", "message_start")
+            call.usage(UsageNormalizer.normalize(totalInputTokens = 100, cacheReadTokens = 60, cacheWriteTokens = 30))
+            call.finish(CacheRequestOutcome.SUCCESS)
+        }
+        val request = requireNotNull(captured)
+        val referenceId = request.successfulCacheReference!!.comparison.previousRequestId!!
+        val entry = ChatLogEntry.CacheRequest(1000, "session", "provider", "Provider", "test",
+            request.copy(comparison = request.comparison.copy(previousRequestId = "missing-adjacent")))
+        val encoded = CacheLogExport.encode(listOf(entry), "v", 1)
+        val decoded = Json.decodeFromString(CacheDiagnosticExport.serializer(), encoded)
+        assertEquals(listOf("missing-adjacent", referenceId), decoded.missingPreviousRequestIds)
+        assertEquals(entry, decoded.entries.single())
+        assertEquals(1, decoded.requestCount)
+        assertEquals(1, decoded.assessments[CacheReadAssessment.HIT])
+        assertFalse(encoded.contains("private prompt"))
+        assertTrue(encoded.contains("returned-model"))
+        assertTrue(encoded.contains("MESSAGE_START"))
+    }
+
+    @Test
+    fun `export preserves per request tool and assistant snapshots`() {
+        val base = request()
+        val tools = CacheToolTrace(
+            definitions = listOf(CacheToolEntry("tools[0]", "DEFINITION", "lookup", payloadBytes = 120)),
+            history = listOf(CacheToolEntry("messages[1]", "RESULT", callId = "call-1", payloadBytes = 300, contentChanged = true)),
+            responseCalls = listOf(CacheResponseToolCall("call-2", "lookup", 50, true)),
+            definitionCount = 1, historyCount = 1, responseCallCount = 1,
+        )
+        val assistant = CacheAssistantContext("assistant", "conversation", kotlinx.serialization.json.buildJsonObject {
+            put("enableMemory", kotlinx.serialization.json.JsonPrimitive(true))
+        })
+        val entry = base.copy(request = base.request.copy(tools = tools, assistantContext = assistant))
+        val decoded = Json.decodeFromString(CacheDiagnosticExport.serializer(), CacheLogExport.encode(listOf(entry), "v", 1))
+        assertEquals(entry, decoded.entries.single())
+        assertEquals(1, decoded.requestCount)
+        assertEquals(5, decoded.schemaVersion)
     }
 
     @Test

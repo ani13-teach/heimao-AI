@@ -95,6 +95,8 @@ import me.rerere.hugeicons.stroke.View
 import me.rerere.hugeicons.stroke.ViewOff
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.mcp.keyPoolValidationError
+import me.rerere.rikkahub.data.ai.mcp.migrateLegacyApiKey
 import me.rerere.rikkahub.data.ai.mcp.McpCommonOptions
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
@@ -119,25 +121,8 @@ import org.koin.compose.koinInject
 fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val mcpConfigs = settings.mcpServers
-    val creationState = useEditState<McpServerConfig> {
-        vm.updateSettings(
-            settings.copy(
-                mcpServers = mcpConfigs + it
-            )
-        )
-    }
-    val editState = useEditState<McpServerConfig> { newConfig ->
-        vm.updateSettings(
-            settings.copy(
-                mcpServers = mcpConfigs.map {
-                    if (it.id == newConfig.id) {
-                        newConfig
-                    } else {
-                        it
-                    }
-                }
-            ))
-    }
+    val creationState = useEditState<McpServerConfig> { vm.saveMcpServer(it) }
+    val editState = useEditState<McpServerConfig> { vm.saveMcpServer(it) }
     var showImportDialog by remember { mutableStateOf(false) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
@@ -203,14 +188,10 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
                     McpServerItem(
                         item = mcpConfig,
                         onEdit = {
-                            editState.open(mcpConfig)
+                            editState.open(mcpConfig.migrateLegacyApiKey())
                         },
                         onDelete = {
-                            vm.updateSettings(
-                                settings.copy(
-                                    mcpServers = mcpConfigs.filter { it.id != mcpConfig.id }
-                                )
-                            )
+                            vm.deleteMcpServer(mcpConfig.id)
                         },
                         modifier = Modifier.animateItem()
                     )
@@ -240,7 +221,7 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
             onImport = { newConfigs ->
                 val existingIds = mcpConfigs.map { it.commonOptions.name }.toSet()
                 val toAdd = newConfigs.filter { it.commonOptions.name.isNotBlank() && it.commonOptions.name !in existingIds }
-                vm.updateSettings(settings.copy(mcpServers = mcpConfigs + toAdd))
+                vm.importMcpServers(toAdd)
                 showImportDialog = false
             }
         )
@@ -443,6 +424,8 @@ private fun McpServerItem(
 private fun McpServerConfigModal(state: EditState<McpServerConfig>) {
     state.EditStateContent { config, updateValue ->
         val pagerState = rememberPagerState { 2 }
+        var managingKeys by remember { mutableStateOf(false) }
+        var validationError by remember { mutableStateOf<String?>(null) }
         val scope = rememberCoroutineScope()
         ModalBottomSheet(
             onDismissRequest = {
@@ -457,6 +440,10 @@ private fun McpServerConfigModal(state: EditState<McpServerConfig>) {
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (managingKeys) {
+                    McpApiKeyManagement(config = config, update = updateValue,
+                        onBack = { managingKeys = false }, modifier = Modifier.weight(1f))
+                } else {
                 SecondaryTabRow(
                     selectedTabIndex = pagerState.currentPage,
                     containerColor = Color.Transparent
@@ -494,7 +481,8 @@ private fun McpServerConfigModal(state: EditState<McpServerConfig>) {
                         0 -> {
                             McpCommonOptionsConfigure(
                                 config = config,
-                                update = updateValue
+                                update = updateValue,
+                                onManageKeys = { managingKeys = true },
                             )
                         }
 
@@ -506,13 +494,18 @@ private fun McpServerConfigModal(state: EditState<McpServerConfig>) {
                         }
                     }
                 }
+                }
+                validationError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                 ) {
                     TextButton(
                         onClick = {
-                            if (config.commonOptions.name.isNotBlank() && isValidMcpName(config.commonOptions.name)) {
+                            val migrated = config.migrateLegacyApiKey()
+                            validationError = migrated.keyPoolValidationError()
+                            if (validationError == null && config.commonOptions.name.isNotBlank() && isValidMcpName(config.commonOptions.name)) {
+                                updateValue(migrated)
                                 state.confirm()
                             }
                         }
@@ -528,7 +521,8 @@ private fun McpServerConfigModal(state: EditState<McpServerConfig>) {
 @Composable
 private fun McpCommonOptionsConfigure(
     config: McpServerConfig,
-    update: (McpServerConfig) -> Unit
+    update: (McpServerConfig) -> Unit,
+    onManageKeys: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -714,6 +708,10 @@ private fun McpCommonOptionsConfigure(
 
         HorizontalDivider()
 
+        McpApiKeySettings(config = config, update = update, onManage = onManageKeys)
+
+        HorizontalDivider()
+
         // 请求头配置
         FormItem(
             label = {
@@ -858,7 +856,10 @@ private fun McpToolsConfigure(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (mcpManager.getClient(config) == null) {
+        if (config.commonOptions.keyPool != null) {
+            item { McpKeyRotationSummary(config) }
+        }
+        if (mcpManager.getClient(config) == null && config.commonOptions.keyPool == null) {
             item {
                 Text(stringResource(R.string.setting_mcp_page_tools_unavailable_message))
             }
@@ -880,6 +881,11 @@ private fun McpToolsConfigure(
                             )
                         )
                     )
+                },
+                onRetryOnKeyFailureChange = { retry ->
+                    update(config.clone(commonOptions = config.commonOptions.copy(tools = config.commonOptions.tools.map {
+                        if (it.name == tool.name) it.copy(retryOnKeyFailure = retry) else it
+                    })))
                 },
                 onNeedsApprovalChange = { newVal ->
                     update(
@@ -906,6 +912,7 @@ private fun McpToolCard(
     tool: McpTool,
     onEnableChange: (Boolean) -> Unit,
     onNeedsApprovalChange: (Boolean) -> Unit,
+    onRetryOnKeyFailureChange: (Boolean) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Card(
@@ -977,6 +984,13 @@ private fun McpToolCard(
             }
             // 展开后显示描述和参数
             if (expanded) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("密钥异常时自动重试", style = MaterialTheme.typography.bodySmall)
+                        Text("换用下一条密钥重新执行，仅为可重复执行的工具开启", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Switch(checked = tool.retryOnKeyFailure, onCheckedChange = onRetryOnKeyFailureChange, size = SwitchSize.Small)
+                }
                 // 描述
                 if (!tool.description.isNullOrBlank()) {
                     Text(
@@ -1026,8 +1040,8 @@ private fun parseMcpServersFromJson(json: String): List<McpServerConfig> {
         } ?: emptyList()
         val commonOptions = McpCommonOptions(name = name, headers = headers)
         when (type) {
-            "sse" -> McpServerConfig.SseTransportServer(commonOptions = commonOptions, url = url)
-            else -> McpServerConfig.StreamableHTTPServer(commonOptions = commonOptions, url = url)
+            "sse" -> McpServerConfig.SseTransportServer(commonOptions = commonOptions, url = url).migrateLegacyApiKey()
+            else -> McpServerConfig.StreamableHTTPServer(commonOptions = commonOptions, url = url).migrateLegacyApiKey()
         }
     }
 }

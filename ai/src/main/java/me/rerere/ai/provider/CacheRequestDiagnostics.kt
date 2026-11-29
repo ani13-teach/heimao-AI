@@ -63,6 +63,21 @@ data class CacheWireComparison(
     val sections: Map<String, WireSectionSize>,
     val cacheBoundaries: List<CacheBoundaryCoverage> = emptyList(),
     val previousCacheBoundaries: List<CacheBoundaryComparison> = emptyList(),
+    val promptContentChanged: Boolean? = null,
+    val cacheControlChanged: Boolean? = null,
+    val toolDefinitionsChanged: Boolean? = null,
+    val toolHistoryChanged: Boolean? = null,
+    val toolChoiceChanged: Boolean? = null,
+    val assistantSettingsChanged: Boolean? = null,
+)
+
+@Serializable
+data class SuccessfulCacheReference(
+    val comparison: CacheWireComparison,
+    val completedAt: Long,
+    val elapsedSinceCompletionMillis: Long,
+    val cacheReadTokens: Int,
+    val cacheWriteTokens: Int,
 )
 
 @Serializable
@@ -102,6 +117,13 @@ data class CacheRequestRecord(
     val comparison: CacheWireComparison,
     val policy: CacheRequestPolicy,
     val reasoning: ReasoningTrace? = null,
+    val successfulCacheReference: SuccessfulCacheReference? = null,
+    val responseModel: String? = null,
+    val usageEvents: List<CacheUsageEvent> = emptyList(),
+    val usageEventCount: Int = 0,
+    val usageEventsTruncated: Boolean = false,
+    val assistantContext: CacheAssistantContext? = null,
+    val tools: CacheToolTrace? = null,
 )
 
 internal data class WireItem(val path: String, val hash: String)
@@ -117,7 +139,26 @@ internal data class CacheWireSnapshot(
     val items: List<WireItem>,
     val sections: Map<String, WireSectionSize>,
     val truncated: Boolean,
+    val promptContent: String,
+    val cacheControl: String?,
     val cacheBoundaries: List<WireCacheBoundary> = emptyList(),
+    val tools: CacheToolSnapshot? = null,
+    val assistantSettings: String? = null,
+)
+
+internal data class CacheWireObservation(
+    val snapshot: CacheWireSnapshot,
+    val comparison: CacheWireComparison,
+    val successfulCacheReference: SuccessfulCacheReference?,
+    val epoch: Long,
+    val previousTools: CacheToolSnapshot? = null,
+)
+
+private data class SuccessfulCacheSnapshot(
+    val snapshot: CacheWireSnapshot,
+    val completedAt: Long,
+    val cacheReadTokens: Int,
+    val cacheWriteTokens: Int,
 )
 
 /** Keyed digests remain process-local. Only comparisons and structural sizes leave this class. */
@@ -126,6 +167,10 @@ class CacheWireTracker(private val maxEntries: Int = 64) {
     private val previous = object : LinkedHashMap<String, CacheWireSnapshot>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheWireSnapshot>) = size > maxEntries
     }
+    private val successful = object : LinkedHashMap<String, SuccessfulCacheSnapshot>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SuccessfulCacheSnapshot>) = size > maxEntries
+    }
+    private var epoch = 0L
     private val aliases = object : LinkedHashMap<String, String>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>) = size > 128
     }
@@ -137,14 +182,47 @@ class CacheWireTracker(private val maxEntries: Int = 64) {
     }
 
     @Synchronized
-    internal fun compare(scope: String, current: CacheWireSnapshot, claudeBody: JsonObject? = null): CacheWireComparison {
+    internal fun observe(scope: String, current: CacheWireSnapshot, claudeBody: JsonObject? = null): CacheWireObservation {
         val old = previous[scope]
         val (boundaries, boundaryComparisons) = if (claudeBody != null) {
             compareClaudeBoundaries(claudeBody, old?.cacheBoundaries.orEmpty())
         } else emptyList<WireCacheBoundary>() to emptyList<CacheBoundaryComparison>()
-        previous[scope] = current.copy(cacheBoundaries = boundaries)
+        val snapshot = current.copy(cacheBoundaries = boundaries)
+        previous[scope] = snapshot
+        val reference = successful["$scope:${current.credential}"]?.let { success ->
+            val comparisons = when {
+                success.snapshot.requestId == old?.requestId -> boundaryComparisons
+                claudeBody != null -> compareClaudeBoundaries(claudeBody, success.snapshot.cacheBoundaries).second
+                else -> emptyList()
+            }
+            SuccessfulCacheReference(
+                comparison(success.snapshot, current, boundaries, comparisons), success.completedAt,
+                (current.startedAt - success.completedAt).coerceAtLeast(0), success.cacheReadTokens, success.cacheWriteTokens,
+            )
+        }
+        return CacheWireObservation(snapshot, comparison(old, current, boundaries, boundaryComparisons), reference, epoch, old?.tools)
+    }
+
+    @Synchronized
+    internal fun complete(scope: String, observation: CacheWireObservation, outcome: CacheRequestOutcome,
+                          usage: TokenUsage?, completedAt: Long) {
+        if (observation.epoch != epoch || outcome != CacheRequestOutcome.SUCCESS || usage?.cacheUsageReported != true ||
+            (usage.cacheReadTokens <= 0 && usage.cacheWriteTokens <= 0)) return
+        val snapshot = observation.snapshot
+        val key = "$scope:${snapshot.credential}"
+        // A slower, older request must not replace evidence from a newer successful request.
+        if ((successful[key]?.snapshot?.startedAt ?: Long.MIN_VALUE) > snapshot.startedAt) return
+        successful[key] = SuccessfulCacheSnapshot(snapshot, completedAt, usage.cacheReadTokens, usage.cacheWriteTokens)
+    }
+
+    private fun comparison(old: CacheWireSnapshot?, current: CacheWireSnapshot,
+                           boundaries: List<WireCacheBoundary>, boundaryComparisons: List<CacheBoundaryComparison>): CacheWireComparison {
         val prefix = old?.items?.zip(current.items)?.takeWhile { (a, b) -> a == b }?.size
         return CacheWireComparison(
+            toolDefinitionsChanged = old?.tools?.let { it.definitionsHash != current.tools?.definitionsHash },
+            toolHistoryChanged = old?.tools?.let { it.historyHash != current.tools?.historyHash },
+            toolChoiceChanged = old?.tools?.let { it.choiceHash != current.tools?.choiceHash },
+            assistantSettingsChanged = old?.assistantSettings?.let { it != current.assistantSettings },
             baseline = old == null,
             previousRequestId = old?.requestId,
             intervalMillis = old?.let { (current.startedAt - it.startedAt).coerceAtLeast(0) },
@@ -156,7 +234,7 @@ class CacheWireTracker(private val maxEntries: Int = 64) {
             credentialAlias = aliases.getOrPut("credential:${current.credential}") { UUID.randomUUID().toString() },
             routingAlias = aliases.getOrPut("routing:${current.routing}") { UUID.randomUUID().toString() },
             commonPrefixItems = prefix,
-            firstChangedPath = if (old != null && old.prompt != current.prompt) {
+            firstChangedPath = if (old != null && old.promptContent != current.promptContent) {
                 current.items.getOrNull(prefix ?: 0)?.path ?: old.items.getOrNull(prefix ?: 0)?.path
             } else null,
             previousPromptItems = old?.items?.size,
@@ -165,6 +243,8 @@ class CacheWireTracker(private val maxEntries: Int = 64) {
             sections = current.sections,
             cacheBoundaries = boundaries.map { it.coverage },
             previousCacheBoundaries = boundaryComparisons,
+            promptContentChanged = old?.let { it.promptContent != current.promptContent },
+            cacheControlChanged = if (current.cacheControl != null) old?.let { it.cacheControl != current.cacheControl } else null,
         )
     }
 
@@ -231,8 +311,25 @@ class CacheWireTracker(private val maxEntries: Int = 64) {
     @Synchronized
     fun clear() {
         previous.clear()
+        successful.clear()
+        epoch++
         aliases.clear()
     }
+}
+
+private fun JsonObject.withoutClaudeCacheControls(): JsonObject {
+    fun strip(value: JsonElement): JsonElement = (value as? JsonObject)?.let { JsonObject(it - "cache_control") } ?: value
+    return JsonObject(mapValues { (field, value) ->
+        when (field) {
+            "tools", "system" -> (value as? JsonArray)?.let { JsonArray(it.map(::strip)) } ?: value
+            "messages" -> (value as? JsonArray)?.let { messages -> JsonArray(messages.map { value ->
+                val message = value as? JsonObject
+                val content = message?.get("content") as? JsonArray
+                if (message != null && content != null) JsonObject(message + ("content" to JsonArray(content.map(::strip)))) else value
+            }) } ?: value
+            else -> value
+        }
+    } - "cache_control")
 }
 
 private fun JsonElement.canonical(): JsonElement = when (this) {
@@ -265,9 +362,11 @@ class CacheRequestDiagnostics(
             val ttls = linkedSetOf<String>()
             var controlsTruncated = false
             var controlCount = 0
+            val controlValues = linkedMapOf<String, JsonElement>()
             fun readControl(value: JsonElement, path: String) {
                 val control = (value as? JsonObject)?.get("cache_control") as? JsonObject ?: return
                 controlCount++
+                controlValues[path] = control
                 if (controls.size >= 64) { controlsTruncated = true; return }
                 controls += if (path.isEmpty()) "cache_control" else "$path.cache_control"
                 val ttl = (control["ttl"] as? JsonPrimitive)?.contentOrNull
@@ -308,14 +407,17 @@ class CacheRequestDiagnostics(
                     else -> items += WireItem(path, tracker.digest(value.toString()))
                 }
             }
-            promptFields.forEach { field -> body[field]?.let { value ->
+            // Strip only protocol-level Claude markers; identically named tool input keys remain content.
+            val contentBody = if (api == PromptCacheApi.CLAUDE) body.withoutClaudeCacheControls() else body
+            promptFields.forEach { field -> contentBody[field]?.let { value ->
                 val before = items.size
                 visit(value, field)
-                sections[field] = WireSectionSize(items.size - before, value.toString().toByteArray(Charsets.UTF_8).size)
+                sections[field] = WireSectionSize(items.size - before, body[field].toString().toByteArray(Charsets.UTF_8).size)
             } }
             // Exact whole-prompt comparison remains valid even when item traversal is capped.
             val prompt = JsonObject(body.filterKeys { it in promptFields }).canonical().toString()
-            items += WireItem("prompt.end", tracker.digest(prompt))
+            val content = JsonObject(contentBody.filterKeys { it in promptFields }).canonical().toString()
+            items += WireItem("prompt.end", tracker.digest(content))
             val headers = request.headers.toMultimap().mapKeys { it.key.lowercase() }.toSortedMap()
             val credential = tracker.digest(headers.filterKeys { it in setOf("authorization", "x-api-key", "x-goog-api-key") }.toString() +
                 listOf("key", "api_key", "access_token").associateWith { request.url.queryParameterValues(it) }.toString())
@@ -323,9 +425,22 @@ class CacheRequestDiagnostics(
                 listOf(body["prompt_cache_key"], body["promptCacheKey"]).toString())
             val configuration = tracker.digest(request.url.toString() + headers.toString() +
                 JsonObject(body.filterKeys { it !in promptFields }).canonical().toString())
+            val secrets = listOfNotNull(request.header("Authorization"), request.header("Authorization")?.substringAfter(' '),
+                request.header("x-api-key"), request.header("x-goog-api-key")) +
+                listOf("key", "api_key", "access_token").flatMap { request.url.queryParameterValues(it).filterNotNull() }
+            fun safeLabel(value: String): String {
+                val redacted = secrets.filter { it.isNotEmpty() }.fold(value) { text, secret -> text.replace(secret, "[REDACTED]") }
+                return if (redacted.length <= 200 && redacted.matches(Regex("[A-Za-z0-9_.:/@+\\-]+"))) redacted else "[REDACTED]"
+            }
+            val toolSnapshot = captureCacheTools(contentBody, params, tracker, ::safeLabel)
             val snapshot = CacheWireSnapshot(id, started, tracker.digest(body.canonical().toString()), tracker.digest(prompt),
-                configuration, credential, routing, items, sections, truncated)
-            val comparison = tracker.compare("$scope:$api", snapshot, body.takeIf { api == PromptCacheApi.CLAUDE })
+                configuration, credential, routing, items, sections, truncated, tracker.digest(content),
+                if (api == PromptCacheApi.CLAUDE) tracker.digest(JsonObject(controlValues).canonical().toString()) else null,
+                tools = toolSnapshot, assistantSettings = params.cacheAssistantContext?.let {
+                    tracker.digest(Json.encodeToString(CacheAssistantContext.serializer(), it) + params.cacheAssistantSettingsSource.orEmpty())
+                })
+            val observationScope = "$scope:$api"
+            val observation = tracker.observe(observationScope, snapshot, body.takeIf { api == PromptCacheApi.CLAUDE })
             val policy = CacheRequestPolicy(
                 api = api,
                 claudeCachingEnabled = (provider as? ProviderSetting.Claude)?.promptCaching,
@@ -334,11 +449,7 @@ class CacheRequestDiagnostics(
                     params.model.promptCacheKeyEnabled?.let { enabled -> if (enabled) "MODEL_ENABLED" else "MODEL_DISABLED" } ?: it.promptCacheKeyMode.name
                 },
                 cacheKeySent = listOf("prompt_cache_key", "promptCacheKey").any { (body[it] as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true },
-                affinityMode = when (provider) {
-                    is ProviderSetting.Claude -> provider.sessionAffinity.name
-                    is ProviderSetting.OpenAI -> provider.sessionAffinity.name
-                    else -> null
-                },
+                affinityMode = (provider as? ProviderSetting.OpenAI)?.sessionAffinity?.name,
                 affinityHeadersSent = affinityFields.filter { request.header(it) != null },
                 customPromptLayout = params.customBody.any { it.key in promptFields },
                 cacheControlPaths = controls,
@@ -355,12 +466,15 @@ class CacheRequestDiagnostics(
                 automaticCacheControlPresent = if (api == PromptCacheApi.CLAUDE) body["cache_control"] is JsonObject else null,
                 cacheControlLimitExceeded = if (api == PromptCacheApi.CLAUDE) controlCount > 4 else null,
             )
-            CacheRequestCall(id, stepId, sequence.incrementAndGet(), params.cacheAttempt, started, comparison, policy, report,
+            val toolTrace = toolSnapshot.trace(observation.previousTools)
+            CacheRequestCall(id, stepId, sequence.incrementAndGet(), params.cacheAttempt, started, observation.comparison, policy, report,
                 if (captureReasoning) ReasoningCapture(body, params,
                     streaming ?: ((body["stream"] as? JsonPrimitive)?.booleanOrNull == true || request.url.encodedPath.contains(":streamGenerateContent")),
-                    secrets = listOfNotNull(request.header("Authorization"), request.header("Authorization")?.substringAfter(' '),
-                        request.header("x-api-key"), request.header("x-goog-api-key")) +
-                        listOf("key", "api_key", "access_token").flatMap { request.url.queryParameterValues(it).filterNotNull() }) else null)
+                    secrets = secrets) else null,
+                assistantContext = params.cacheAssistantContext, toolTrace = toolTrace,
+                responseTools = CacheResponseToolCapture(::safeLabel),
+                evidence = CacheUsageEvidence(api, secrets), successfulCacheReference = observation.successfulCacheReference,
+                completed = { outcome, usage, completedAt -> tracker.complete(observationScope, observation, outcome, usage, completedAt) })
         }.getOrNull()
 
     companion object { internal val processId: String = UUID.randomUUID().toString() }
@@ -376,6 +490,12 @@ class CacheRequestCall internal constructor(
     private val policy: CacheRequestPolicy,
     private val report: (CacheRequestRecord) -> Unit,
     private val reasoning: ReasoningCapture? = null,
+    private val evidence: CacheUsageEvidence,
+    private val successfulCacheReference: SuccessfulCacheReference?,
+    private val assistantContext: CacheAssistantContext?,
+    private val toolTrace: CacheToolTrace,
+    private val responseTools: CacheResponseToolCapture,
+    private val completed: (CacheRequestOutcome, TokenUsage?, Long) -> Unit,
 ) {
     private val monotonicStart = System.nanoTime()
     private var finished = false
@@ -396,28 +516,41 @@ class CacheRequestCall internal constructor(
 
     @Synchronized
     fun wireEvent(data: String, event: String? = null, id: String? = null) {
-        if (!finished) runCatching { reasoning?.wire(data, event, id) }
+        if (!finished) {
+            runCatching { evidence.wire(data, event) }
+            runCatching { reasoning?.wire(data, event, id) }
+        }
     }
 
     @Synchronized
     fun message(message: me.rerere.ai.ui.UIMessage) {
-        if (!finished) runCatching { reasoning?.message(message) }
+        if (!finished) {
+            runCatching { reasoning?.message(message) }
+            runCatching { responseTools.message(message) }
+        }
     }
 
     @Synchronized
     fun chunks(chunks: Iterable<StreamChunk>) {
         chunks.filterIsInstance<StreamChunk.Usage>().forEach { usage(it.usage) }
-        if (!finished) runCatching { reasoning?.chunks(chunks) }
+        if (!finished) {
+            runCatching { reasoning?.chunks(chunks) }
+            runCatching { responseTools.chunks(chunks) }
+        }
     }
 
     @Synchronized
     fun finish(outcome: CacheRequestOutcome, error: Throwable? = null) {
         if (finished) return
         finished = true
+        val durationMillis = (System.nanoTime() - monotonicStart) / 1_000_000
+        runCatching { completed(outcome, usage, started + durationMillis) }
         runCatching {
             report(CacheRequestRecord(id, stepId, CacheRequestDiagnostics.processId, index, attempt, started,
-                (System.nanoTime() - monotonicStart) / 1_000_000, outcome, status, serverId, error?.javaClass?.simpleName,
-                usage, assessCacheRead(outcome, usage, comparison), comparison, policy, reasoning?.snapshot()))
+                durationMillis, outcome, status, serverId, error?.javaClass?.simpleName,
+                usage, assessCacheRead(outcome, usage, comparison), comparison, policy, reasoning?.snapshot(),
+                successfulCacheReference, evidence.responseModel, evidence.events(), evidence.eventCount, evidence.eventCount > 64,
+                assistantContext, responseTools.finish(toolTrace)))
         }
     }
 }
