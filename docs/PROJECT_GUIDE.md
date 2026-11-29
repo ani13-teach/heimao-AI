@@ -1,14 +1,12 @@
 # 黑猫ai：开发与维护指南
 
-本文依据本次本地源码核对编写，核对基线为 `cf7f346b`（`feat(workspace): add managed apt plans and schema migration`）；当时实际分支为 `master`，工作树不干净。版本、分支和文件位置会变，后续以实际源码为准。
-
-**本次只核对说明与源码，不代表重新执行过构建、单测或设备验收。** 旧文档中的“已通过”仅指各自记录的历史版本。
+本指南介绍源码结构、开发环境、数据兼容、构建和发布。功能入口见[项目首页](../README.md)，上游与第三方来源见 [UPSTREAM.md](../UPSTREAM.md)。版本与工具链以构建配置为准。
 
 ## 1. 项目定位与阅读顺序
 
 黑猫ai是 RikkaHub 的 Android fork，使用 Kotlin、Jetpack Compose / Material 3、Koin、Room、DataStore、协程与 Flow。`ai` 模块对接多种模型协议；应用维护助手、会话、记忆与工具。
 
-- Fork：<https://github.com/ani13-teach/rikkahub>
+- 本分支：<https://github.com/ani13-teach/heimao-AI>
 - 上游：<https://github.com/rikkahub/rikkahub>
 - 功能与使用入口：[简体中文 README](../README_ZH_CN.md)。
 - 文档分类：[文档目录](README.md)。
@@ -19,7 +17,7 @@
 ## 2. 本机工作区与协作边界
 
 ```text
-C:/Users/jch/heimaoai/
+heimao-workspace/
 ├─ project/       唯一当前源码与 Git 仓库
 ├─ deliveries/    已核验 APK、SHA-256、构建记录
 ├─ history/       旧源码和历史资料，不是实现源
@@ -28,7 +26,7 @@ C:/Users/jch/heimaoai/
 └─ environment/   环境说明与非敏感模板
 ```
 
-其他机器可以使用不同父路径；代码、构建和测试都从 `project/` 根目录执行。交付、历史和证据目录默认只读；本次仅补充源码仓库文档。
+上图是可选的本地工作区布局。代码、构建和测试在源码仓库根目录执行；交付、历史和证据与源码分开存放。
 
 开始和结束任务时运行：
 
@@ -38,9 +36,9 @@ git branch --show-current
 git remote -v
 ```
 
-- 不能假定当前仍在 `release/portable-workspace-cache`；本次实查是 `master`。
+- 开始工作前确认实际分支；默认分支的发布定位见仓库首页和上游说明。
 - 保留已存在的修改、删除和未跟踪文件，不自动 discard、reset、restore、clean 或 stash。
-- 父目录旧 README 曾要求丢弃未提交实现，属于会导致数据丢失的操作说明，不能据此自动清理当前工作。发现与当前需求冲突时先报告。
+- 清理或覆盖已有改动前先确认归属和备份，不执行来源不明的旧环境清理指令。
 - 文档/源码近期被其他会话修改时重新读取，避免用旧内容覆盖。重型构建前检查并发写入和 Gradle 进程。
 - 不自动提交、推送、改 remote 或同步上游。同步需求须先核对工作树和冲突，再 fetch 比较，不强制覆盖。
 

@@ -1,8 +1,18 @@
-# 黑猫ai
+# 黑猫 AI
 
-基于 [RikkaHub](https://github.com/rikkahub/rikkahub) 的原生 Android AI 聊天客户端。本仓库是独立维护的 fork，不是上游官方发行版。
+基于 [RikkaHub](https://github.com/rikkahub/rikkahub) 的 Android AI 聊天客户端，增加便携工作区、本地 Python、历史检索和提示词缓存诊断。本分支独立维护，沿用上游 [AGPL-3.0](LICENSE)，来源与差异见 [UPSTREAM.md](UPSTREAM.md)。
 
-[English](README.md) · [繁體中文](README_ZH_TW.md) · **简体中文**
+**简体中文** · [English](README_EN.md) · [繁體中文](README_ZH_TW.md)
+
+## 下载与使用
+
+从[本仓库 Releases](https://github.com/ani13-teach/heimao-AI/releases)选择安装包，`nightly` 为开发预发布版。Android 8.0 及以上，支持 arm64-v8a、x86_64。
+
+1. 安装 APK，在供应商设置中填写自己的接口地址与 API Key。
+2. 添加模型并分配给助手，先确认普通聊天可用。
+3. 按需启用记忆、搜索、MCP 和工作区工具；工具调用需要模型支持。
+
+正式包名保留为 `me.rerere.rikkahub`。与 RikkaHub 或其他分支的签名不同，升级前先备份并核对签名，不要直接卸载已有应用。
 
 ## 项目说明入口
 
@@ -47,40 +57,38 @@ OpenAI 兼容渠道提供独立的“中转站会话路由”开关，默认关�
 
 勾选“思考日志”后，“思考诊断”记录覆盖后的实际思考参数、模型推理能力、思考档位、接口与返回方式、请求编号、重试序号、返回模型与结束原因、思考 token、应用读取的思考字符数及界面处理后的消息长度。接口分段返回按顺序保存，单次请求最多保存 262144 个字符、2048 段，超出时标记截断并继续提取结束信息和用量。记录包含模型返回的正文与思考文本；密钥、签名和图片数据会被遮掉。顶部“导出”包含已保留的缓存和思考诊断，附带应用版本，不受页面最近 500 条限制。
 
-## 下载与使用
+当前默认运行时不提供完整 Bash 或 apt。旧版 Web 多端访问、ASR／TTS、Lorebook 和角色卡导入已移除。
 
-从[本 fork 的 Releases](https://github.com/ani13-teach/rikkahub/releases)查看可用产物；`nightly` 是开发预发布版，不等同于稳定版。本机确认过的交付物存放在源码旁的 `../deliveries/`。本次文档核对未联网确认远程发行状态。
-
-上游网站、Google Play 和上游社区属于 RikkaHub，不能当成本 fork 的发布或支持入口。本 fork 保留正式包名 `me.rerere.rikkahub`，安装前须核对签名并备份；与上游签名不同时不能直接覆盖升级。
-
-1. 安装适合设备的 APK（Android 8.0/API 26 及以上；arm64-v8a 或 x86_64）。
-2. 在供应商设置中填写自己的接口地址和 API Key，添加模型并选给助手。
-3. 先测试普通聊天，再按需启用记忆、搜索、MCP 或工作区工具；工具调用需要模型支持。
-4. 工作区默认使用内置便携运行时，支持有限命令、管道、重定向、`&&` 和本地 Python，不是完整 Bash，也不支持 apt。终端通过输入命令、执行和取消操作，详见维护指南。
-
-## 快速构建
+## 构建
 
 推荐本机使用 JDK 21。源码当前使用 Gradle 9.5.0、AGP 9.3.1、Kotlin 2.4.10、Android SDK 37、NDK 28.2.13676358、CMake 3.22.1。版本以构建脚本为准。内置 Python 使用 Chaquopy 17.1.0，完整版本由 `.python-version` 固定为 3.13.16，构建机必须完全一致。可在 `local.properties` 设置 `python.executable`，或用 `-PbuildPython=/path/to/python` 指定解释器；构建会检查完整版本。Python 依赖及其间接依赖固定在 `app/requirements.txt`。默认只打包 ARM64；测试 x86_64 时使用 `-PtargetAbis=x86_64`，需要两种架构时使用 `-PtargetAbis=arm64-v8a,x86_64`。
 
-在仓库根目录配置被 Git 忽略的 `local.properties`（只填写本机 SDK 路径）；完整 APK 构建还需要自己的 `app/google-services.json`。
+~~~sh
+git clone --recurse-submodules https://github.com/ani13-teach/heimao-AI.git
+cd heimao-AI
+~~~
 
-```bash
-# Git Bash / Linux / macOS；PowerShell 使用 .\gradlew.bat
-./gradlew --version
+在忽略提交的 `local.properties` 填写本机 SDK 路径，完整 APK 构建还需自己的 `app/google-services.json`。
+
+~~~sh
 ./gradlew :app:assembleDebug
-```
+~~~
 
-Debug APK：`app/build/outputs/apk/debug/`，Debug 包名带 `.debug`。正式版需要另配发布密钥；详细步骤与测试命令见[维护指南](docs/PROJECT_GUIDE.md)，不要把 Debug 签名当作正式签名。
+PowerShell 使用 `.\gradlew.bat`。Debug 产物在 `app/build/outputs/apk/debug/`，包名带 `.debug`。正式签名、测试和依赖细节见[开发与维护指南](docs/PROJECT_GUIDE.md)。
 
-## 隐私与安全
+## 数据与权限
 
-- 使用模型、搜索、MCP 时，相应内容会发送到所配置的服务；这不是完全离线应用。
-- **当前新导出的备份是明文 ZIP，可能含 API Key、MCP/同步凭据、聊天和工作区数据**。仅存可信位置，不上传公共仓库或公开分享；校验哈希不等于加密。新备份/快照为 v2，工作区只含 `files.tar` 和 `home.tar`，不含 Linux 或绑定设备 ABI。可导入旧 Linux v2 完整备份及其 v1 增量备份，迁移聊天、设置、附件和工作区文件，旧 Linux 环境不恢复；拒绝归档 v1、旧加密包和无 manifest 归档。
-- AI 文件工具仍限制在 `/workspace`，保留路径和助手/会话归属校验。Python 在同 UID、非导出的独立工作进程运行，每次执行后终止并确认退出；路径映射不是安全隔离，不保证阻止 Python 访问应用数据或联网。
-- 发布密钥、口令、`local.properties`、Google Services 私有配置和真实用户数据库不得进入 Git。
+- 模型、搜索和 MCP 请求会把相关内容发送到所配置的服务。
+- 新备份为明文 ZIP，包含聊天、设置和工作区，可能含 API Key 与同步凭据，应私密保存。
+- 工作区文件工具限制在 `/workspace`；Python 与应用使用同一 UID，路径映射没有独立系统账号的隔离能力。
+- 便携备份保存文件与 HOME，不携带旧 Linux 环境。旧包导入兼容范围见维护指南。
 
-## 贡献与许可证
+## 文档与反馈
 
-保持小范围、可审阅的修改，补充对应测试和文档；不要顺手删除或覆盖别人尚未提交的工作。提交、推送、上游同步和正式发布需单独授权。
+[文档目录](docs/README.md) · [提示词缓存](docs/prompt-cache-optimization-plan.md) · [协作约定](AGENTS.md)
 
-基于 [GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0）。分发修改版本或提供相关网络服务时，应遵守适用的源码提供义务。上游原作者与贡献者的版权及许可证仍保留在源码和 LICENSE 中。
+本分支问题请在本仓库反馈，附版本、设备、复现步骤和脱敏日志。RikkaHub 官网、商店和社区负责上游官方版本。
+
+## 许可证
+
+[GNU Affero General Public License v3.0](LICENSE)。保留 RikkaHub 作者和贡献者的版权；分发修改版时提供对应源码，提供适用的网络服务时履行 AGPL 的源码提供要求。第三方组件遵循其各自授权。

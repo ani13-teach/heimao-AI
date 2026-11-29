@@ -1,61 +1,66 @@
-# 黑猫ai / Heimao AI
+# 黑猫 AI
 
-An independently maintained Android fork of [RikkaHub](https://github.com/rikkahub/rikkahub), built with Kotlin, Jetpack Compose and Material 3. This repository is **not** an official upstream distribution.
+基于 [RikkaHub](https://github.com/rikkahub/rikkahub) 的 Android AI 聊天客户端，增加便携工作区、本地 Python、历史检索和提示词缓存诊断。本分支独立维护，沿用上游 [AGPL-3.0](LICENSE)，来源与差异见 [UPSTREAM.md](UPSTREAM.md)。
 
-**[完整简体中文说明](README_ZH_CN.md)** · [繁體中文](README_ZH_TW.md)
+**简体中文** · [English](README_EN.md) · [繁體中文](README_ZH_TW.md)
 
-## Documentation
+## 下载与使用
 
-- [Development and maintenance guide (Chinese)](docs/PROJECT_GUIDE.md): architecture, setup, builds, tests, database compatibility, workspace security and signed releases.
-- [Documentation index](docs/README.md): current guidance versus historical plans and verification reports.
-- [Repository guidelines](AGENTS.md): read before editing.
+从[本仓库 Releases](https://github.com/ani13-teach/heimao-AI/releases)选择安装包，`nightly` 为开发预发布版。Android 8.0 及以上，支持 arm64-v8a、x86_64。
 
-## Features
+1. 安装 APK，在供应商设置中填写自己的接口地址与 API Key。
+2. 添加模型并分配给助手，先确认普通聊天可用。
+3. 按需启用记忆、搜索、MCP 和工作区工具；工具调用需要模型支持。
 
-- OpenAI-, Google- and Anthropic-type providers; configurable models, endpoints, headers and request bodies. Gemini accepts base addresses with or without `/v1beta`.
-- Streaming chat, message branches, multimodal attachments and rich Markdown rendering.
-- Configurable assistants, prompt templates, Mode Injection, MCP and web search.
-- Built-in search and Tavily MCP send titles, URLs and complete provider-returned text to the model, with direct page reading and original tool responses retained in conversation history.
-- Memory and layered memory, assistant-scoped history tools, permanent conversation numbers and multi-conversation summaries.
-- PRoot workspaces, manual terminals, shared/private Linux environments and approved public apt plans.
-- Portable workspace backup/restore, runtime logs, background generation and message queues.
-- Runtime reasoning diagnostics in Everything mode: effective request parameters, wire response events, reasoning usage, decoded text lengths and display results, correlated by request and generation step. Exports include the app version and retained cache and reasoning records. Each request retains up to 262144 response characters and 2048 events, marks truncation, and continues collecting terminal metadata. Response text is included; credentials, signatures and image data are redacted.
+正式包名保留为 `me.rerere.rikkahub`。与 RikkaHub 或其他分支的签名不同，升级前先备份并核对签名，不要直接卸载已有应用。
 
-Removed features include the local Web server/Web UI, ASR/TTS, quick messages, SillyTavern character-card import, Lorebook, and old update/sponsor/about entries. In-app WebView previews and ordinary file imports/exports remain available.
+## 功能
 
-Automatic context compression summarizes older completed user turns into separate, persistent blocks without deleting chat records or rewriting existing summaries. The current turn and the most recent completed turn stay in full. The trigger and target lengths are configured in model settings; defaults are 100,000 and 10,000 estimated tokens. Set the trigger to 0 to disable compression completely and send original history instead of saved summaries. Context blocks are included in database backups; editing sources, switching branches, or moving a conversation to another assistant invalidates affected blocks.
+- OpenAI、Google、Anthropic 类型供应商，自定义模型、请求头和请求体。
+- 流式输出、消息分支、多模态附件，以及 Markdown、公式、表格、Mermaid 渲染。
+- 独立助手、提示词模板、Mode Injection、MCP 和联网搜索；MCP 支持最多 20 条 API 密钥轮换及失败切换。
+- 普通记忆、分层记忆、永久会话编号、历史检索和多会话总结。
+- 上下文自动压缩与原文回查，聊天原件保留。
+- 内置有限命令、本地 Python、工作区文件及独立 HOME，无需安装 Linux。
+- 工作区 Codemode：用 JavaScript 串行组合文件与 Shell 工具，并查看执行详情。
+- 提示词缓存设置、逐请求用量及工具变化诊断、工作区完整／增量备份恢复。
+- 聚合模型、聊天备用线路、聊天工具生图和可选的断点续写。
+- 独立选择错误、缓存和思考日志，支持导出含应用版本的诊断记录。
 
-## Download and setup
+配置方法与诊断记录范围见[详细功能说明](README_ZH_CN.md)。
 
-Check [this fork's Releases](https://github.com/ani13-teach/rikkahub/releases) for available artifacts. `nightly` is a development prerelease; remote release availability was not checked in this documentation-only update. Upstream website/Play Store downloads are not this fork's releases.
+当前默认运行时不提供完整 Bash 或 apt。旧版 Web 多端访问、ASR／TTS、Lorebook 和角色卡导入已移除。
 
-Android 8.0/API 26 or later is required; supported ABIs are arm64-v8a and x86_64. Configure your own provider endpoint, API key and model after installation. Tool use requires a compatible model. Linux environments require separate installation.
+## 构建
 
-The release package ID remains `me.rerere.rikkahub`; different signing certificates prevent in-place upgrades from other distributions. Back up first.
+需要 JDK 21、Android SDK 37、NDK 28.2.13676358、CMake 3.22.1 和 Python 3.13。Gradle 使用仓库自带 Wrapper；Python 由 Chaquopy 接入。
 
-## Build
+~~~sh
+git clone --recurse-submodules https://github.com/ani13-teach/heimao-AI.git
+cd heimao-AI
+~~~
 
-Current source configuration: Gradle 9.5.0, AGP 9.3.1, Kotlin 2.4.10, Android SDK 37, NDK 28.2.13676358 and CMake 3.22.1. Local development recommends JDK 21; the source JVM target is 17.
+在忽略提交的 `local.properties` 填写本机 SDK 路径，完整 APK 构建还需自己的 `app/google-services.json`。
 
-Set your SDK path in ignored `local.properties` and provide your own `app/google-services.json` for a complete APK build.
-
-```bash
-./gradlew --version
+~~~sh
 ./gradlew :app:assembleDebug
-```
+~~~
 
-Use `.\gradlew.bat` in PowerShell. Debug APKs are written to `app/build/outputs/apk/debug/` with the `.debug` package suffix. Release signing, test commands and troubleshooting are documented in the maintenance guide.
+PowerShell 使用 `.\gradlew.bat`。Debug 产物在 `app/build/outputs/apk/debug/`，包名带 `.debug`。正式签名、测试和依赖细节见[开发与维护指南](docs/PROJECT_GUIDE.md)。
 
-## Privacy and safety
+## 数据与权限
 
-Configured model/search/MCP services may receive the data used by those requests. This is not a fully offline application.
+- 模型、搜索和 MCP 请求会把相关内容发送到所配置的服务。
+- 新备份为明文 ZIP，包含聊天、设置和工作区，可能含 API Key 与同步凭据，应私密保存。
+- 工作区文件工具限制在 `/workspace`；Python 与应用使用同一 UID，路径映射没有独立系统账号的隔离能力。
+- 便携备份保存文件与 HOME，不携带旧 Linux 环境。旧包导入兼容范围见维护指南。
 
-**New backups are plaintext ZIP archives and may contain API keys, MCP/sync credentials, conversations and workspace data.** Keep them private. Hash verification is not encryption. Legacy encrypted-archive restore support does not make new exports encrypted.
+## 文档与反馈
 
-AI file tools are restricted to `/workspace`. AI shells have different shared/private modes; manual terminals retain full Linux access. PRoot is not a kernel-level security boundary against arbitrary malicious native programs and does not guarantee network isolation.
+[文档目录](docs/README.md) · [提示词缓存](docs/prompt-cache-optimization-plan.md) · [协作约定](AGENTS.md)
 
-Never commit keys, passwords, private Google Services configuration, `local.properties` or real user databases. Preserve existing uncommitted work and keep changes reviewable. Commits, pushes, upstream synchronization and releases require separate authorization.
+本分支问题请在本仓库反馈，附版本、设备、复现步骤和脱敏日志。RikkaHub 官网、商店和社区负责上游官方版本。
 
-## License and attribution
+## 许可证
 
-Licensed under [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). Upstream copyright and license notices remain in the source. Follow applicable source-availability obligations when distributing modifications or providing relevant network services.
+[GNU Affero General Public License v3.0](LICENSE)。保留 RikkaHub 作者和贡献者的版权；分发修改版时提供对应源码，提供适用的网络服务时履行 AGPL 的源码提供要求。第三方组件遵循其各自授权。
