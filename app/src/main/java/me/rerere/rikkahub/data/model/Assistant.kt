@@ -29,7 +29,6 @@ data class Assistant(
     val streamOutput: Boolean = true,
     val enableMemory: Boolean = false,
     val useGlobalMemory: Boolean = false, // 使用全局共享记忆而非助手隔离记忆
-    val useLayeredMemory: Boolean = false, // 分层记忆：通过工具按需查询，不自动注入索引或正文
     val enableRecentChatsReference: Boolean = false,
     val messageTemplate: String = "{{ message }}",
     val presetMessages: List<UIMessage> = emptyList(),
@@ -41,6 +40,7 @@ data class Assistant(
     val mcpServers: Set<Uuid> = emptySet(),
     val localTools: List<LocalToolOption> = listOf(LocalToolOption.TimeInfo),
     val enableWebSearch: Boolean = false, // 网络搜索开关(每个助手独立)
+    val enableChatImages: Boolean = true,
     val workspaceId: Uuid? = null,
     val background: String? = null, // 聊天页背景图地址(本地文件 URI 或网络 URL), 为 null 时无背景
     val backgroundOpacity: Float = 1.0f, // 背景图不透明度(0~1)
@@ -64,12 +64,6 @@ data class AssistantMemory(
     val product: String = "",
     val status: String = "active",
 )
-
-/**
- * 置信度摘要：多个 flag 用 "/" 连接，空时显示 "—"。
- */
-fun AssistantMemory.confidenceSummary(): String =
-    confidenceFlags.joinToString("/").ifBlank { "—" }
 
 @Serializable
 enum class AssistantAffectScope {

@@ -83,4 +83,26 @@ data class WorkspaceCommandResult(
      * and leases) instead of handing it to the next task.
      */
     val terminationPending: Boolean = false,
+    val stdoutPath: String? = null,
+    val stderrPath: String? = null,
+    val outputComplete: Boolean = true,
+    val exceptionType: String? = null,
+    val exceptionLine: Int? = null,
+    val generatedFiles: List<String> = emptyList(),
+    val fileListTruncated: Boolean = false,
+    val createdFiles: List<String> = emptyList(),
+    val modifiedFiles: List<String> = emptyList(),
+    val movedFiles: List<WorkspaceFileMove> = emptyList(),
+    val deletedFiles: List<String> = emptyList(),
 )
+
+data class WorkspaceFileMove(val source: String, val target: String)
+
+enum class WorkspaceFileSort { NAME, MODIFIED, SIZE }
+
+data class WorkspaceTextDocument(val text: String, val revision: String)
+
+class WorkspaceFileConflictException : IllegalStateException("文件已被其他操作修改，请比较后再保存")
+
+data class WorkspaceTextPage(val text: String, val offset: Long, val nextOffset: Long, val hasMore: Boolean)
+data class WorkspaceDirectoryPage(val entries: List<WorkspaceFileEntry>, val totalEntries: Int)

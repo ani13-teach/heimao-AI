@@ -79,7 +79,6 @@ class CacheRequestDiagnosticsTest {
         record(diagnostics, req = request(key = "different", route = "different-route"))
         assertTrue(records.last().comparison.routingChanged!!)
         assertFalse(records.last().comparison.credentialChanged!!)
-        assertEquals(listOf("x-session-id"), records.last().policy.affinityHeadersSent)
         assertNotEquals(records[0].comparison.credentialAlias, records[1].comparison.credentialAlias)
         assertEquals(records[1].comparison.credentialAlias, records[2].comparison.credentialAlias)
         assertNotEquals(records[1].comparison.routingAlias, records[2].comparison.routingAlias)

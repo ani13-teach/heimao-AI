@@ -22,6 +22,7 @@ fun createSearchTools(settings: Settings): Set<Tool> {
             Tool(
                 name = "search_web",
                 supportsParallelCalls = true,
+                deferToCodemode = true,
                 description = """
                     Search the web for up-to-date or specific information.
                     Use this when the user asks for the latest news, current facts, or needs verification.
@@ -77,6 +78,7 @@ fun createSearchTools(settings: Settings): Set<Tool> {
                 Tool(
                     name = "scrape_web",
                     supportsParallelCalls = true,
+                    deferToCodemode = true,
                     description = """
                         Scrape a URL for detailed page content.
                         Use this when the user requests content from a specific page or when search snippets are insufficient.

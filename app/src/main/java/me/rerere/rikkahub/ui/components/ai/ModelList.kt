@@ -88,7 +88,9 @@ import me.rerere.rikkahub.ui.components.ui.Tag
 import me.rerere.rikkahub.ui.components.ui.TagType
 import me.rerere.rikkahub.ui.components.ui.icons.HeartIcon
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.hooks.rememberReorderableList
 import me.rerere.rikkahub.ui.theme.extendColors
+import me.rerere.rikkahub.utils.reorderedByKeys
 import me.rerere.rikkahub.utils.toDp
 import org.koin.compose.koinInject
 import sh.calvin.reorderable.ReorderableItem
@@ -308,8 +310,13 @@ private fun ColumnScope.ModelList(
     val settings = settingsStore.settingsFlow
         .collectAsStateWithLifecycle()
 
+    val favoriteOrder = rememberReorderableList(settings.value.favoriteModels, { "favorite:$it" }) { order ->
+        settingsStore.update { current ->
+            current.copy(favoriteModels = current.favoriteModels.reorderedByKeys(order) { "favorite:$it" })
+        }
+    }
     val favoriteProviders = settings.value.providers + providers.filter { it.id == AGGREGATE_PROVIDER_ID }
-    val favoriteModels = settings.value.favoriteModels.mapNotNull { modelId ->
+    val favoriteModels = favoriteOrder.items.mapNotNull { modelId ->
         val model = favoriteProviders.findModelById(modelId) ?: return@mapNotNull null
         if (model.type != modelType) return@mapNotNull null
         val provider = model.findProvider(providers = favoriteProviders, checkOverwrite = false) ?: return@mapNotNull null
@@ -378,31 +385,7 @@ private fun ColumnScope.ModelList(
         initialFirstVisibleItemIndex = selectedModelPosition
     )
     val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        // 计算favorite models在列表中的位置偏移
-        var favoriteStartIndex = 0
-        if (providers.isEmpty()) {
-            favoriteStartIndex = 1 // no providers item
-        }
-        if (favoriteModels.isNotEmpty()) {
-            favoriteStartIndex += 1 // favorite header
-        }
-
-        val fromIndex = from.index - favoriteStartIndex
-        val toIndex = to.index - favoriteStartIndex
-
-        // 只处理favorite models范围内的拖拽
-        if (fromIndex >= 0 && toIndex >= 0 &&
-            fromIndex < favoriteModels.size && toIndex < favoriteModels.size
-        ) {
-            val newFavoriteModels = settings.value.favoriteModels.toMutableList().apply {
-                add(toIndex, removeAt(fromIndex))
-            }
-            coroutineScope.launch {
-                settingsStore.update { oldSettings ->
-                    oldSettings.copy(favoriteModels = newFavoriteModels)
-                }
-            }
-        }
+        favoriteOrder.move(from.key, to.key)
     }
     val haptic = LocalHapticFeedback.current
 

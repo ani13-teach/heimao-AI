@@ -44,10 +44,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.DiffMetadata
 import me.rerere.ai.ui.metadataAs
 import me.rerere.common.http.jsonObjectOrNull
@@ -161,7 +158,7 @@ object MemoryToolUI : ToolUIRenderer {
 }
 
 /**
- * 分层记忆写入: 标题区分新建/修改/重写, 摘要与详情展示实际落地的 diff
+ * 旧版记忆写入记录：标题区分新建/修改/重写，摘要与详情展示已保存的 diff。
  *
  * 执行后读输出部件的 [DiffMetadata] (由 memory_write 生成); 未执行时用入参的 edits 片段生成预览。
  */
@@ -302,8 +299,8 @@ object SearchWebToolUI : ToolUIRenderer {
         context.arguments.getStringContent("query") ?: ""
     )
 
-    private fun items(context: ToolUIContext): List<JsonElement> =
-        context.content?.jsonObjectOrNull?.get("items")?.jsonArray ?: emptyList()
+    private fun items(context: ToolUIContext): List<JsonObject> =
+        context.content.webPreviewItems("items").orEmpty()
 
     override fun hasSummary(context: ToolUIContext): Boolean =
         context.content.getStringContent("answer") != null || items(context).isNotEmpty()
@@ -342,11 +339,12 @@ object SearchWebToolUI : ToolUIRenderer {
     @Composable
     override fun Preview(context: ToolUIContext, onDismissRequest: () -> Unit) {
         val content = context.content
-        if (content == null) {
+        val items = content.webPreviewItems("items")
+        if (content == null || items == null) {
             DefaultToolPreview(context = context)
             return
         }
-        SearchWebPreview(arguments = context.arguments, content = content)
+        SearchWebPreview(arguments = context.arguments, content = content, items = items)
     }
 }
 
@@ -376,12 +374,12 @@ object ScrapeWebToolUI : ToolUIRenderer {
 
     @Composable
     override fun Preview(context: ToolUIContext, onDismissRequest: () -> Unit) {
-        val content = context.content
-        if (content == null) {
+        val urls = context.content.webPreviewItems("urls")
+        if (urls == null) {
             DefaultToolPreview(context = context)
             return
         }
-        ScrapeWebPreview(content = content)
+        ScrapeWebPreview(urls = urls)
     }
 }
 
@@ -749,17 +747,24 @@ private fun formatMinutes(minutes: Long): String {
     }
 }
 
+internal fun JsonElement?.webPreviewItems(key: String): List<JsonObject>? {
+    val root = this as? JsonObject ?: return null
+    if (root["error"] != null || root["isError"] == JsonPrimitive(true)) return null
+    val items = root[key] as? JsonArray ?: return null
+    return items.map { it as? JsonObject ?: return null }
+}
+
 @Composable
 private fun SearchWebPreview(
     arguments: JsonElement,
     content: JsonElement,
+    items: List<JsonObject>,
 ) {
     val context = LocalContext.current
-    val items = content.jsonObject["items"]?.jsonArray ?: emptyList()
     val answer = content.getStringContent("answer")
     val query = arguments.getStringContent("query") ?: ""
-    val images = content.jsonObject["images"]?.jsonArray
-        ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+    val images = ((content as? JsonObject)?.get("images") as? JsonArray)
+        ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { image -> image.isString }?.contentOrNull }
         ?.filter { it.isNotBlank() }
         ?: emptyList()
 
@@ -867,9 +872,7 @@ private fun SearchWebPreview(
 }
 
 @Composable
-private fun ScrapeWebPreview(content: JsonElement) {
-    val urls = content.jsonObject["urls"]?.jsonArray ?: emptyList()
-
+private fun ScrapeWebPreview(urls: List<JsonObject>) {
     LazyColumn(
         modifier = Modifier
             .fillMaxHeight(0.8f)
@@ -886,20 +889,19 @@ private fun ScrapeWebPreview(content: JsonElement) {
         }
 
         items(urls) { url ->
-            val urlObject = url.jsonObject
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = urlObject["url"]?.jsonPrimitive?.content ?: "",
+                    text = url.getStringContent("url") ?: "",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Card {
                     MarkdownBlock(
-                        content = urlObject["content"]?.jsonPrimitive?.content ?: "",
+                        content = url.getStringContent("content") ?: "",
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(8.dp)

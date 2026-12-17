@@ -36,15 +36,34 @@ class WorkspaceVM(
     private val _deleteFailure = MutableStateFlow<WorkspaceDeleteFailure?>(null)
     val deleteFailure = _deleteFailure.asStateFlow()
 
-    fun create(name: String) {
+    private val _operationError = MutableStateFlow<String?>(null)
+    val operationError = _operationError.asStateFlow()
+    private val _busy = MutableStateFlow(false)
+    val busy = _busy.asStateFlow()
+
+    fun dismissOperationError() { _operationError.value = null }
+
+    fun create(name: String, onCreated: (WorkspaceEntity) -> Unit = {}) {
+        if (_busy.value) return
+        _busy.value = true
+        _operationError.value = null
         viewModelScope.launch {
-            runCatching { repository.create(name) }
+            try { onCreated(repository.create(name)) }
+            catch (error: CancellationException) { throw error }
+            catch (error: Exception) { _operationError.value = error.message ?: "创建失败，请重试" }
+            finally { _busy.value = false }
         }
     }
 
-    fun rename(workspace: WorkspaceEntity, name: String) {
+    fun rename(workspace: WorkspaceEntity, name: String, onRenamed: () -> Unit = {}) {
+        if (_busy.value) return
+        _busy.value = true
+        _operationError.value = null
         viewModelScope.launch {
-            runCatching { repository.rename(workspace.id, name) }
+            try { repository.rename(workspace.id, name); onRenamed() }
+            catch (error: CancellationException) { throw error }
+            catch (error: Exception) { _operationError.value = error.message ?: "重命名失败，请重试" }
+            finally { _busy.value = false }
         }
     }
 

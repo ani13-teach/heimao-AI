@@ -60,7 +60,7 @@ class PortableWorkspaceBackupInstrumentedTest {
             database.conversationDao(), lock, AssistantWorkspaceAccessGate(settings, database.conversationDao()),
             AssistantWorkspaceSessionInvalidator())
         repository = WorkspaceRepository(database.workspaceDao(), manager, RootfsInstaller(manager), binding,
-            database.workspaceAuditDao(), database.workspaceAptPlanDao(), lock)
+            database.workspaceAptPlanDao(), lock)
         archive = WorkspaceArchiveService(context, JsonInstant, settings, repository,
             database.conversationDao(), database, binding)
         snapshots = WorkspaceSnapshotService(context, JsonInstant, repository, database.workspaceSnapshotDao())

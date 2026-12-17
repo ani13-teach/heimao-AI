@@ -26,6 +26,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import me.rerere.ai.core.invocationParameters
+import me.rerere.ai.core.invocationDescription
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
@@ -49,6 +51,7 @@ import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.google.vertex.ServiceAccountTokenProvider
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
 import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.provider.stream.asStreamFailure
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.StreamChunk
@@ -63,6 +66,7 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.httpResponseFailure
 import me.rerere.ai.util.json
+import me.rerere.ai.provider.enforceToolCallPolicy
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.removeElements
@@ -310,7 +314,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 cacheCall?.wireEvent(data, type, id)
 
                 try {
-                    val result = decoder.accept(SseEvent(id = id, event = type, data = data))
+                    val result = decoder.decode(SseEvent(id = id, event = type, data = data))
                     sendChunks(result.chunks)
                     if (result.completed) {
                         cacheCall?.finish(CacheRequestOutcome.SUCCESS)
@@ -336,11 +340,11 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         json.parseToJsonElement(body).parseErrorDetail(response?.code)
                     }.getOrNull()
                 }
-                val failure = parsedError ?: when {
+                val failure = (parsedError ?: when {
                     response != null && !response.isSuccessful -> httpResponseFailure(response, bodyStr)
                     t != null -> t
                     else -> httpResponseFailure(response, bodyStr)
-                }
+                }).asStreamFailure()
                 cacheCall?.finish(CacheRequestOutcome.FAILED, failure)
                 close(failure)
             }
@@ -448,22 +452,13 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 add(buildJsonObject {
                     put("functionDeclarations", buildJsonArray {
                         params.tools.forEach { tool ->
+                            val parameterSchema = tool.invocationParameters()
                             add(buildJsonObject {
                                 put("name", JsonPrimitive(tool.name))
-                                put("description", JsonPrimitive(tool.description))
+                                put("description", JsonPrimitive(tool.invocationDescription()))
                                 put(
                                     key = "parameters",
-                                    element = json.encodeToJsonElement(tool.parameters())
-                                        .removeElements(
-                                            listOf(
-                                                "const",
-                                                "exclusiveMaximum",
-                                                "exclusiveMinimum",
-                                                "format",
-                                                "additionalProperties",
-                                                "enum",
-                                            )
-                                        )
+                                    element = googleToolSchema(json.encodeToJsonElement(parameterSchema))
                                 )
                             })
                         }
@@ -515,7 +510,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 put("threshold", "OFF")
             })
         }
-    }.mergeCustomBody(params.customBody).observePromptCacheRequest(params, PromptCacheApi.GEMINI)
+    }.mergeCustomBody(params.customBody).enforceToolCallPolicy(params, PromptCacheApi.GEMINI)
+        .observePromptCacheRequest(params, PromptCacheApi.GEMINI)
 
     private fun commonRoleToGoogleRole(role: MessageRole): String {
         return when (role) {
@@ -747,7 +743,10 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             val textParts = output.filterIsInstance<UIMessagePart.Text>()
             val mediaData = output.mapNotNull { it.toGooglePart()?.get("inlineData") }
 
-            put("response", buildJsonObject {
+            val structured = if (toolName.startsWith("workspace_") && textParts.size == 1) {
+                runCatching { json.parseToJsonElement(textParts.single().text) as? JsonObject }.getOrNull()
+            } else null
+            put("response", structured ?: buildJsonObject {
                 put("result", textParts.joinToString("\n") { it.text }.ifEmpty { " " })
             })
 

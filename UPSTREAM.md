@@ -16,6 +16,8 @@
 ## 第三方组件
 
 - `material3/material-color-utilities` 的来源由 [.gitmodules](.gitmodules) 记录，使用对应提交中的授权。
+- `app/src/main/assets/codemode/prelude.js` 改编自 [Pi](https://github.com/earendil-works/pi/tree/main/packages/codemode) 的 `@earendil-works/pi-codemode` 1.4.0 脚本辅助代码，查询提示使用 `api()`，脚本全局目录由 `api()` 提供。当前文件 SHA-256 为 `c8ae8ba43034e6081d9aed3b412a667970b4ed23e84596f1fdff024ce0971029`。使用 MIT 许可，版权和许可位于同目录 `LICENSE`；Android JNI、调度、权限及持久化接入由本项目实现。
+- `workspace/src/main/cpp/quickjs/` 的核心引擎源码取自 [QuickJS-NG v0.18.0](https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0)，未修改上游文件，不编译其文件／网络标准库。来源归档 SHA-256 为 `28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd`；使用 MIT 许可，保留目录内 `LICENSE`，APK 同时携带 `assets/codemode/quickjs-LICENSE`。
 - Android、Kotlin、Python 与其他包依赖见各模块构建配置，原有许可证继续适用。
 
 分发 APK 时同时提供对应版本源码、构建说明和必要的依赖许可；涉及 AGPL 的网络服务按许可证提供修改后源码。

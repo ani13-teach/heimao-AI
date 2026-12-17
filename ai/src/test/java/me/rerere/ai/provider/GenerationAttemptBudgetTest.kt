@@ -19,7 +19,7 @@ class GenerationAttemptBudgetTest {
             override suspend fun generateText(providerSetting: ProviderSetting.OpenAI, messages: List<UIMessage>, params: TextGenerationParams): TextGenerationResult = error("stream only")
             override suspend fun streamText(providerSetting: ProviderSetting.OpenAI, messages: List<UIMessage>, params: TextGenerationParams): Flow<StreamChunk> = flow {
                 calls++
-                now = 100
+                now += 100
                 throw IOException("timeout")
             }
         }
@@ -31,10 +31,24 @@ class GenerationAttemptBudgetTest {
             )
         }.exceptionOrNull()
         assertTrue(error is IOException)
-        assertEquals(1, calls)
-        now = 101
+        assertEquals(2, calls)
+        now = 201
         assertFalse(budget.canAttemptAfter())
         assertTrue(runCatching { budget.beginAttempt() }.isFailure)
+    }
+
+    @Test fun `long successful output before a first failure leaves the retry deadline available`() {
+        var now = 0L
+        val budget = GenerationAttemptBudget(3, 100) { now }
+        budget.beginAttempt()
+        now = 10_000
+        budget.recordFailure()
+        assertTrue(budget.canAttemptAfter(1))
+        budget.beginAttempt()
+        now += 50
+        budget.recordFailure()
+        assertTrue(budget.canAttemptAfter(50))
+        assertFalse(budget.canAttemptAfter(51))
     }
 
     @Test fun `retry gate reserves a fallback attempt but keeps continuation retries on the same route`() = runBlocking {

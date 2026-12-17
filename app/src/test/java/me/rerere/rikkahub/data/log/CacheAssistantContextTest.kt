@@ -16,7 +16,7 @@ class CacheAssistantContextTest {
         val assistant = Assistant(
             name = "private name", systemPrompt = "private prompt", messageTemplate = "private template",
             temperature = 0.5f, topP = 0.9f, maxTokens = 4096,
-            enableMemory = true, useLayeredMemory = true, enableWebSearch = true,
+            enableMemory = true, enableWebSearch = true, enableChatImages = false,
             mcpServers = setOf(mcp), localTools = listOf(LocalToolOption.TimeInfo, LocalToolOption.AskUser),
             modeInjectionIds = setOf(mode), enabledSkills = setOf("private skill"),
             customHeaders = listOf(me.rerere.ai.provider.CustomHeader("Authorization", "private-key")),
@@ -25,7 +25,8 @@ class CacheAssistantContextTest {
         assertEquals(assistant.id.toString(), context.assistantId)
         assertEquals("conversation", context.conversationId)
         assertEquals(true, context.settings["enableMemory"]!!.jsonPrimitive.boolean)
-        assertEquals(true, context.settings["useLayeredMemory"]!!.jsonPrimitive.boolean)
+        assertFalse(context.settings.containsKey("useLayeredMemory"))
+        assertEquals(false, context.settings["enableChatImages"]!!.jsonPrimitive.boolean)
         assertEquals(listOf(mode.toString()), context.settings["modeInjectionIds"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals(listOf(mcp.toString()), context.settings["mcpServerIds"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals(listOf("time_info", "ask_user"), context.settings["localTools"]!!.jsonArray.map { it.jsonPrimitive.content })

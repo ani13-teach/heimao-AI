@@ -4,8 +4,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.validationFailure
+import me.rerere.ai.ui.withValidationFailure
 import kotlin.uuid.Uuid
 
 internal const val IMAGE_RETRY_ACTION = "retry_chat_image"
@@ -134,31 +137,27 @@ internal fun resolveChatImageRequest(
     }
     fun find(id: String, parameter: String) = sources.firstOrNull { it.id == id }
         ?: invalid(parameter, "参考图片编号不在当前聊天分支中，请用 list_chat_images 查询有效编号；没有图片时需先上传或生成图片")
-    val previous = text("previous_image_id")?.let { find(it, "previous_image_id") }
-    val references = arguments["reference_image_ids"]?.let { element ->
+    val editing = name == "edit_image"
+    val previous = if (editing) text("previous_image_id")?.let { find(it, "previous_image_id") } else null
+    val references = if (editing) arguments["reference_image_ids"]?.let { element ->
         if (element !is JsonArray) invalid("reference_image_ids", "reference_image_ids 必须是图片编号列表，不能填写路径或网址")
         element.map {
             (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content
                 ?: invalid("reference_image_ids", "图片编号必须是文字，请用 list_chat_images 查询有效编号")
         }.distinct().also { ids -> ids.forEach { find(it, "reference_image_ids") } }
-    }
-    val preserve = arguments["preserve_composition"]?.let {
-        (it as? JsonPrimitive)?.takeUnless { value -> value.isString }?.booleanOrNull
-            ?: invalid("preserve_composition", "preserve_composition 必须为 true 或 false")
-    } ?: false
-    val source = previous ?: if (name == "edit_image" || preserve) sources.lastOrNull() else null
+    } else null
     val ids = when {
+        !editing -> emptyList()
         references != null -> references
-        name == "edit_image" || preserve -> listOf(source?.id
+        else -> listOf((previous ?: sources.lastOrNull())?.id
             ?: invalid("reference_image_ids", "当前聊天没有可修改的图片，请先上传或生成图片"))
-        else -> emptyList()
     }
     if (ids.size > 16) invalid("reference_image_ids", "一次最多使用 16 张参考图")
-    if ((name == "edit_image" || preserve) && ids.isEmpty()) {
+    if (editing && ids.isEmpty()) {
         invalid("reference_image_ids", "请指定需要修改的图片编号，或省略 reference_image_ids 使用最近的图片")
     }
     val prompt = text("prompt")?.trim()?.takeIf { it.isNotEmpty() }
-        ?: previous?.request?.prompt ?: invalid("prompt", "请提供完整画面要求，或通过 previous_image_id 指定需重复的已生成图片")
+        ?: previous?.request?.prompt ?: invalid("prompt", "请提供完整画面要求")
     if (prompt.length > 32_000) invalid("prompt", "画面要求不能超过 32000 个字符")
     val count = arguments["count"]?.let {
         (it as? JsonPrimitive)?.takeUnless { value -> value.isString }?.intOrNull
@@ -202,7 +201,7 @@ internal fun ChatImageRequest.arguments(): JsonObject = buildJsonObject {
     put("prompt", prompt)
     put("size", size)
     put("count", count)
-    put("reference_image_ids", imageJson.encodeToJsonElement(referenceIds))
+    if (referenceIds.isNotEmpty()) put("reference_image_ids", imageJson.encodeToJsonElement(referenceIds))
 }
 
 private fun imageSourceList(sources: List<ChatImageSource>, offset: Int, limit: Int) = buildJsonObject {
@@ -223,13 +222,44 @@ private fun imageSourceList(sources: List<ChatImageSource>, offset: Int, limit: 
     })
 }
 
+private fun UIMessagePart.Tool.chatImageArgumentFailure(): JsonObject? {
+    if (!isChatImageTool(toolName) || chatImageTask != null) return null
+    return output.filterIsInstance<UIMessagePart.Text>().firstNotNullOfOrNull { part ->
+        (runCatching { imageJson.parseToJsonElement(part.text) }.getOrNull() as? JsonObject)?.takeIf {
+            it["status"] == JsonPrimitive("invalid_arguments") && it["request_submitted"] == JsonPrimitive(false)
+        }
+    }
+}
+
+internal fun UIMessagePart.Tool.withChatImageArgumentValidation(): UIMessagePart.Tool {
+    val failure = chatImageArgumentFailure() ?: return this
+    val reason = (failure["error"] as? JsonPrimitive)?.contentOrNull ?: "图片参数有误"
+    return withValidationFailure(reason, buildJsonObject {
+        put("tool", toolName)
+        failure["parameter"]?.let { put("parameter", it) }
+    }).copy(output = output)
+}
+
+/** Image arguments get one correction per real user turn, including after a restart. */
+internal fun chatImageArgumentRecoveryExhausted(messages: List<UIMessage>): Boolean {
+    val start = messages.indexOfLast { it.role == MessageRole.USER && !it.isSynthetic }.coerceAtLeast(0)
+    val failedGroups = messages.drop(start).filter { it.role == MessageRole.ASSISTANT }.flatMap { message ->
+        message.getTools().filter {
+            isChatImageTool(it.toolName) && (it.validationFailure != null || it.chatImageArgumentFailure() != null)
+        }.map { it.callGroupId ?: message.id.toString() }
+    }.distinct()
+    return failedGroups.size >= 2
+}
+
 internal fun createChatImageTools(
     modelId: String,
     messages: () -> List<UIMessage>,
+    enabled: Boolean = true,
     execute: suspend (ChatImageRequest, List<ChatImageSource>) -> List<UIMessagePart>,
 ): List<Tool> {
+    if (!enabled) return emptyList()
     suspend fun executeImage(name: String, input: JsonElement): List<UIMessagePart> {
-        val sources = chatImageSources(messages())
+        val sources = if (name == "edit_image") chatImageSources(messages()) else emptyList()
         val request = try {
             val arguments = input as? JsonObject
                 ?: throw ChatImageArgumentException("arguments", input, "工具参数必须是 JSON 对象")
@@ -249,52 +279,52 @@ internal fun createChatImageTools(
         put("prompt", buildJsonObject {
             put("type", "string")
             put("maxLength", 32_000)
-            put("description", "Complete desired image description, including details to retain and all requested changes. Put landscape/portrait, aspect ratio and high-resolution preferences here. Required unless previous_image_id supplies a saved generation prompt.")
+            put("description", if (edit)
+                "Complete desired image description, including details to retain and all requested changes. Required unless previous_image_id supplies a saved generation prompt."
+            else "Complete description of the image to create.")
         })
         put("size", buildJsonObject {
             put("type", "string")
             put("pattern", IMAGE_SIZE_PATTERN)
-            put("description", "Optional. Use auto or pixel dimensions with a lowercase ASCII x and no spaces or units, e.g. 1024x1024. Never use 16:9, 2K, 4K or HD here. If omitted, inherits previous_image_id's saved size, otherwise the first reference image's saved generation size, otherwise auto. Explicit auto overrides inheritance. Only use explicit dimensions known to be supported by the image model; otherwise omit size and put orientation, aspect ratio or resolution preferences in prompt. Each dimension must be a positive 2-to-5-digit integer without leading zeros.")
+            put("description", "Use auto or pixel widthxheight, e.g. 1024x1024. Put aspect ratio and resolution labels in prompt; use only supported dimensions. " +
+                if (edit) "If omitted, inherits previous_image_id's saved size, then the first reference's saved size, then auto. Explicit auto overrides inheritance."
+                else "Defaults to auto.")
         })
         put("count", buildJsonObject {
             put("type", "integer"); put("minimum", 1); put("maximum", 4); put("default", 1)
-            put("description", "Number of images, 1 to 4. Defaults to 1, including when repeating a saved request; does not inherit the previous count.")
+            put("description", "Does not inherit the previous image count.")
         })
-        put("previous_image_id", buildJsonObject { put("type", "string"); put("description", "A valid image handle from this branch. Inherits its saved generation prompt and size when omitted. This alone does not use the image as a visual reference; use edit_image, reference_image_ids or preserve_composition to preserve appearance. Uploaded images have no saved generation prompt.") })
-        put("reference_image_ids", buildJsonObject {
-            put("type", "array")
-            put("items", buildJsonObject { put("type", "string") })
-            put("maxItems", 16)
-            put("description", "Up to 16 image handles from this conversation in reference order; never paths or URLs. Editing or preserve_composition requires a nonempty list; if omitted uses previous_image_id, otherwise the latest image. A plain generation uses no references unless specified. Availability of multiple references depends on the configured image model.")
-        })
-        if (!edit) put("preserve_composition", buildJsonObject {
-            put("type", "boolean")
-            put("description", "Set true to use the previous image as a reference when composition or identity must be preserved.")
-        })
-    })
+        if (edit) {
+            put("previous_image_id", buildJsonObject {
+                put("type", "string")
+                put("description", "Source handle supplying saved prompt and size. Uploaded images have no saved generation prompt.")
+            })
+            put("reference_image_ids", buildJsonObject {
+                put("type", "array")
+                put("items", buildJsonObject { put("type", "string") })
+                put("maxItems", 16)
+                put("description", "Nonempty source-handle list in reference order; never paths or URLs. If omitted, uses previous_image_id or the latest image. Multiple references require image-model support.")
+            })
+        }
+    }, required = if (edit) null else listOf("prompt"))
     return listOf(
         Tool(
             name = "generate_image",
-            description = "Generate images in the current chat, or repeat a saved image request. Use preserve_composition=true and previous_image_id when asked to keep composition or identity. A plain repeat can reuse the prompt without references. Only use when the user requests actual generation.",
+            description = "Create new images from text. To preserve an existing image's composition or identity, use edit_image.",
             parameters = { schema(false) },
             systemPrompt = { _, _ ->
                 """
-                    Image tools are available. Use generate_image for creation and edit_image for uploaded or generated images.
-                    Discuss designs without generating unless the user requests an image. Do not claim success until the tool returns images.
-                    Size is optional: omit it to inherit a saved size or use auto for a new request. Use only auto or pixel widthxheight with lowercase ASCII x, no spaces or units. Never put aspect ratios or labels such as 16:9, 2K or HD in size; put those preferences in prompt. Use explicit dimensions only when known to be supported by the image model.
-                    If a tool returns status=invalid_arguments and request_submitted=false, no image request was sent. Correct the reported arguments and call again at most once per user request. Retrieve valid image handles with list_chat_images when needed; ask the user if required input is unavailable. Never repeat unchanged invalid arguments.
-                    For any other failure, cancellation or interrupted task, do not submit another image request unless the user explicitly requests a retry; the service may already have received the request.
-                    Use image handles, not file paths. For 'previous image', use the last relevant image on this branch; ask only if ambiguous.
-                    For unchanged composition or identity, send reference images; repeating a prompt alone does not preserve composition.
-                    Use list_chat_images to obtain uploaded image handles, resolve numbered images, or retrieve saved prompts after history compression.
-                    The catalogue is always resolved from this conversation's selected original messages. Never guess handles.
+                    Generate or edit only when the user requests images; report success only after returned images.
+                    Use list_chat_images to resolve real handles and saved requests from this branch, including compressed history. Never guess handles. To redraw with the same text, pass the saved prompt and size explicitly to generate_image.
+                    For status=invalid_arguments with request_submitted=false, correct the reported arguments at most once per user request; never repeat unchanged invalid input. Ask if required input is unavailable.
+                    After any other failure, cancellation or interruption, retry only at the user's explicit request; the service may already have received the request.
                 """.trimIndent()
             },
             execute = { input -> executeImage("generate_image", input) },
         ),
         Tool(
             name = "edit_image",
-            description = "Edit uploaded or previously generated images in this chat. Use for background changes, style changes, and further revisions. Provide the full target description and handles of the source images; when omitted the latest image is used.",
+            description = "Edit uploaded or generated images in this chat.",
             parameters = { schema(true) },
             execute = { input -> executeImage("edit_image", input) },
         ),

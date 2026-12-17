@@ -19,11 +19,12 @@ The release application ID remains `me.rerere.rikkahub`. Back up and check signi
 - OpenAI-, Google- and Anthropic-type providers with custom models, headers and request bodies.
 - Streaming, message branches, multimodal attachments, Markdown, math, tables and Mermaid.
 - Independent assistants, prompt templates, Mode Injection, MCP and web search.
-- Memory, layered memory, permanent conversation numbers, history search and multi-conversation summaries.
+- Image generation and editing in chat, enabled by default per assistant under Assistant settings → Local Tools → Chat images. Disabling removes image tools and instructions from subsequent chat requests; the standalone image page remains available.
+- Memory, permanent conversation numbers, history search and multi-conversation summaries.
 - Automatic context compression and retrieval of saved originals without deleting chat records.
 - Bounded built-in commands, local Python, workspace files and independent HOME; no Linux installation required.
-- Workspace Codemode for serial JavaScript composition of file and Shell tools, with operation details.
-- Prompt-cache controls, usage diagnostics, full and incremental workspace backups.
+- Native Code Mode uses JavaScript to call the current assistant's MCP, search and workspace tools, filter or aggregate results locally, and send only script output to the model. The default catalog contains brief tool purposes; full parameters and examples are retrieved on demand. Small definitions for directory listing, file reading and capability lookup remain available in advance. Operation details are saved with the chat.
+- Prompt-cache controls, usage diagnostics, full workspace backups.
 
 The default runtime does not provide full Bash or apt. The old Web UI, ASR/TTS, Lorebook and character-card import have been removed.
 

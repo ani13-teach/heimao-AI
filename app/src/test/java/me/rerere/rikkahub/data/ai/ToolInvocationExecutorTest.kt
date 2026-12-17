@@ -36,6 +36,33 @@ class ToolInvocationExecutorTest {
     )
 
     @Test
+    fun `publication failures abort checkpoints without retry or nested wrapping`() = runBlocking {
+        val failed = IOException("consumer stopped")
+        var saves = 0
+        var publications = 0
+        val failure = runCatching {
+            withToolCheckpoint {
+                withToolCheckpoint {
+                    saves++
+                    publications++
+                    throw failed
+                }
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is ToolCheckpointException)
+        assertSame(failed, failure?.cause)
+        assertEquals(1, saves)
+        assertEquals(1, publications)
+    }
+
+    @Test
+    fun `checkpoint cancellation propagates unchanged`() = runBlocking {
+        val stopped = CancellationException("stop")
+        val failure = runCatching { withToolCheckpoint { throw stopped } }.exceptionOrNull()
+        assertSame(stopped, failure)
+    }
+
+    @Test
     fun `raw invocation preserves call context and cancellation`() = runBlocking {
         val cancellation = CancellationException("stop")
         val tool = Tool(name = "workspace_write_file", description = "", execute = {

@@ -16,6 +16,8 @@ data class Tool(
     val systemPrompt: (model: Model, messages: List<UIMessage>) -> String = { _, _ -> "" },
     val needsApproval: (JsonElement) -> Boolean = { false },
     val supportsParallelCalls: Boolean = false,
+    /** Only tools whose arguments never require approval may defer their schema to codemode. */
+    val deferToCodemode: Boolean = false,
     val execute: suspend (JsonElement) -> List<UIMessagePart>
 )
 

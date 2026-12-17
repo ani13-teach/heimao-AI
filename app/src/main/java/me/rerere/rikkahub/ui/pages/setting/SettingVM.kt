@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.datastore.Settings
@@ -13,6 +14,8 @@ import me.rerere.rikkahub.data.datastore.deleteProvider
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.migrateLegacyApiKey
 import me.rerere.rikkahub.data.ai.mcp.serverUrl
+import me.rerere.rikkahub.data.datastore.normalizedSettingsItemOrder
+import me.rerere.rikkahub.utils.reorderedByKeys
 import kotlin.uuid.Uuid
 
 class SettingVM(
@@ -67,6 +70,38 @@ class SettingVM(
                     mcpServers = settings.mcpServers,
                 )
             }
+        }
+    }
+
+    suspend fun saveSettingsItemOrder(order: List<String>) {
+        val normalized = order.normalizedSettingsItemOrder()
+        settingsStore.transformLatest { current ->
+            current.copy(settingsItemOrder = normalized)
+        }
+        settings.first { !it.init && it.settingsItemOrder == normalized }
+    }
+
+    suspend fun reorderProviders(order: List<Uuid>) {
+        settingsStore.transformLatest { current ->
+            current.copy(providers = current.providers.reorderedByKeys(order) { it.id })
+        }
+    }
+
+    suspend fun reorderProviderModels(providerId: Uuid, order: List<Uuid>) {
+        settingsStore.transformLatest { current ->
+            current.copy(providers = current.providers.map { provider ->
+                if (provider.id == providerId) {
+                    provider.copyProvider(models = provider.models.reorderedByKeys(order) { it.id })
+                } else {
+                    provider
+                }
+            })
+        }
+    }
+
+    suspend fun reorderSearchServices(order: List<Uuid>) {
+        settingsStore.transformLatest { current ->
+            current.copy(searchServices = current.searchServices.reorderedByKeys(order) { it.id })
         }
     }
 

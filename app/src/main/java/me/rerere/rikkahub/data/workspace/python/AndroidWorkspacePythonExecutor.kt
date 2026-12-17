@@ -53,6 +53,11 @@ class AndroidWorkspacePythonExecutor(context: Context) : WorkspacePythonExecutor
                     .put("cwd", context.workingDir.canonicalPath)
                     .put("home", (context.homeDir ?: File(context.filesDir.parentFile, "home")).canonicalPath)
                     .put("tmp", (context.guestTempDir ?: context.tempDir).canonicalPath)
+                    .put("executionTmp", File(directory, "runtime").absolutePath)
+                    .put("packagesRoot", File(application.filesDir, "python-packages").absolutePath)
+                    .put("pythonRuntime", "chaquopy-17")
+                    .put("pythonAbi", if (android.os.Process.is64Bit() && System.getProperty("os.arch").orEmpty().contains("aarch64")) "arm64-v8a" else "x86_64")
+                    .put("androidApi", android.os.Build.VERSION.SDK_INT)
                 val bytes = request.toString().toByteArray(Charsets.UTF_8)
                 require(bytes.size <= PythonProtocol.MAX_REQUEST_BYTES) { "Python request exceeds 16 MiB" }
                 File(directory, "request.json").writeBytes(bytes)
@@ -82,6 +87,24 @@ class AndroidWorkspacePythonExecutor(context: Context) : WorkspacePythonExecutor
                         result.getString("stdout").length > 128 * 1024 ||
                         result.getString("stderr").length > 128 * 1024,
                     terminationPending = !stopped,
+                    stdoutPath = result.optString("stdoutPath").takeIf { it.isNotBlank() },
+                    stderrPath = result.optString("stderrPath").takeIf { it.isNotBlank() },
+                    outputComplete = result.optBoolean("outputComplete", false),
+                    exceptionType = result.optString("exceptionType").takeUnless { it.isBlank() || it == "null" },
+                    exceptionLine = result.optInt("exceptionLine").takeIf { it > 0 },
+                    generatedFiles = result.optJSONArray("generatedFiles")?.let { files ->
+                        List(files.length()) { files.getString(it) }
+                    }.orEmpty(),
+                    fileListTruncated = result.optBoolean("fileListTruncated"),
+                    createdFiles = result.stringList("createdFiles"),
+                    modifiedFiles = result.stringList("modifiedFiles"),
+                    deletedFiles = result.stringList("deletedFiles"),
+                    movedFiles = result.optJSONArray("movedFiles")?.let { files ->
+                        List(files.length()) { index ->
+                            val move = files.getJSONObject(index)
+                            me.rerere.workspace.WorkspaceFileMove(move.getString("source"), move.getString("target"))
+                        }
+                    }.orEmpty(),
                 )
             } catch (interrupted: InterruptedException) {
                 if (!session.terminate()) throw WorkspaceProcessTerminationException(interrupted)
@@ -100,9 +123,13 @@ class AndroidWorkspacePythonExecutor(context: Context) : WorkspacePythonExecutor
         }
     }
 
+    private fun JSONObject.stringList(name: String): List<String> = optJSONArray(name)?.let { files ->
+        List(files.length()) { files.getString(it) }
+    }.orEmpty()
+
     private fun timeout(session: Session): WorkspaceCommandResult = WorkspaceCommandResult(
         exitCode = -1, stdout = "", stderr = "Python execution timed out.\n",
-        timedOut = true, terminationPending = !session.terminate(),
+        timedOut = true, terminationPending = !session.terminate(), outputComplete = false, fileListTruncated = true,
     )
 
     private class Session(private val context: Context, private val directory: File) : ServiceConnection {

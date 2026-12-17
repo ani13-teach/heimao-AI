@@ -90,13 +90,11 @@ class WorkspaceArchiveService(
     suspend fun createBackupFile(
         includeDatabase: Boolean,
         includeFiles: Boolean,
-        baseFile: File? = null,
-    ): File = withBackupTiming(context.filesDir, if (baseFile == null) "BACKUP_FULL" else "BACKUP_INCREMENTAL") {
-        workspaceRepository.withEnvironmentArchiveLease {
+    ): File = workspaceRepository.withEnvironmentArchiveLease {
         withContext(Dispatchers.IO) {
             workspaceRepository.withWorkspaceCatalogArchiveLock {
                 try {
-                    timedBackupPhase(BackupPhase.SOURCE_SCAN) { createBackupFileLocked(includeDatabase, includeFiles, baseFile) }
+                    createBackupFileLocked(includeDatabase, includeFiles)
                 } catch (error: FileSystemException) {
                     // A java.nio file error carries nothing but a path as its message, so a failed
                     // backup would otherwise be undiagnosable from the transport UI. Name the file
@@ -111,12 +109,9 @@ class WorkspaceArchiveService(
         }
     }
 
-    }
-
     private suspend fun createBackupFileLocked(
         includeDatabase: Boolean,
         includeFiles: Boolean,
-        baseFile: File?,
     ): File = withContext(Dispatchers.IO) {
         val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
         val target = File(context.cacheDir, "backup_${timestamp}_${UUID.randomUUID()}.zip")
@@ -233,39 +228,25 @@ class WorkspaceArchiveService(
                     ArchiveSource(File(payloadDirectory, payloadFileName(payload)), payload.path)
                 }
             } + legacyFiles
-            val incremental = baseFile?.let { base ->
-                timedBackupPhase(BackupPhase.INCREMENTAL_COMPARE) {
-                    ArchiveIncremental.plan(base, listOf(
-                        ArchiveIncremental.describe("manifest.json", manifestBytes),
-                        ArchiveIncremental.describe(WorkspaceArchiveManifest.SETTINGS_PATH, settingsBytes),
-                    ) + sources.map { ArchiveIncremental.describe(it.archiveName, it.file) }, budget)
-                }
-            }
-            val reused = incremental?.entries?.filter { it.fromBase }?.map { it.path }?.toSet().orEmpty()
-            timedBackupPhase(BackupPhase.ZIP_WRITE) {
             FileOutputStream(partialZip).use { rawOutput ->
                 BudgetOutputStream(rawOutput) { bytes ->
                     budget.recordZipCompressedBytes(bytes)
                     budget.recordStagingBytes(bytes, context.cacheDir)
                 }.use { trackedOutput ->
                     ZipOutputStream(BufferedOutputStream(trackedOutput)).use { zipOut ->
-                        incremental?.let { addBytes(zipOut, ArchiveIncremental.INDEX_PATH, ArchiveIncremental.encode(it), budget) }
                         addBytes(zipOut, "manifest.json", manifestBytes, budget)
-                        if (WorkspaceArchiveManifest.SETTINGS_PATH !in reused) {
-                            addBytes(zipOut, WorkspaceArchiveManifest.SETTINGS_PATH, settingsBytes, budget)
-                        }
-                        sources.filterNot { it.archiveName in reused }.forEach { source ->
+                        addBytes(zipOut, WorkspaceArchiveManifest.SETTINGS_PATH, settingsBytes, budget)
+                        sources.forEach { source ->
                             currentCoroutineContext().ensureActive()
                             addFile(zipOut, source.file, source.archiveName, budget)
                         }
                     }
                 }
             }
-            }
             verifyWorkspaceSourcesUnchanged(workspaces, sourceFingerprints)
             budget.checkCompressedFile(partialZip, countBytes = false)
             budget.checkStagingDirectory(payloadDirectory)
-            timedBackupPhase(BackupPhase.ARCHIVE_VERIFY) { verifyPortableArchive(partialZip, baseFile) }
+            verifyPortableArchive(partialZip)
             verifyWorkspaceSourcesUnchanged(workspaces, sourceFingerprints)
             verifyArchiveStateUnchanged(
                 expectedWorkspaces = workspaces,
@@ -318,26 +299,20 @@ class WorkspaceArchiveService(
         includeFiles: Boolean,
         password: CharArray? = null,
         allowLegacy: Boolean = false,
-        baseFile: File? = null,
-    ): WorkspaceArchiveRestoreResult = withBackupTiming(context.filesDir, "RESTORE") {
-        workspaceRepository.withEnvironmentArchiveLease {
+    ): WorkspaceArchiveRestoreResult = workspaceRepository.withEnvironmentArchiveLease {
         withContext(Dispatchers.IO) {
-        require(Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) && file.canRead()) {
-            "Backup file does not exist or is unreadable"
-        }
-        if (!ArchiveIncremental.isIncremental(file)) requireRestorableWorkspaceArchive(file, json, MAX_MANIFEST_BYTES)
-        val result = workspaceRepository.withWorkspaceCatalogArchiveLock {
-            timedBackupPhase(BackupPhase.APPLY_RESTORE) {
-                restorePortableArchive(file, includeDatabase, includeFiles, archiveCleanupFile = null, baseFile = baseFile)
+            require(Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) && file.canRead()) {
+                "Backup file does not exist or is unreadable"
             }
+            requireRestorableWorkspaceArchive(file, json, MAX_MANIFEST_BYTES)
+            val result = workspaceRepository.withWorkspaceCatalogArchiveLock {
+                restorePortableArchive(file, includeDatabase, includeFiles, archiveCleanupFile = null)
+            }
+            require(!result.restartRequired && !result.databaseRestoreAttempted) {
+                "A database restore must not return before relaunch"
+            }
+            result
         }
-        require(!result.restartRequired && !result.databaseRestoreAttempted) {
-            "A database restore must not return before relaunch"
-        }
-        result
-        }
-    }
-
     }
 
     private fun requireWorkspaceCatalogProjectionCompatible(
@@ -901,16 +876,15 @@ class WorkspaceArchiveService(
         file: File,
         password: CharArray? = null,
         allowLegacy: Boolean = false,
-        baseFile: File? = null,
     ) {
-        if (!ArchiveIncremental.isIncremental(file)) requireCurrentArchive(file)
-        verifyPortableArchive(file, baseFile)
+        requireCurrentArchive(file)
+        verifyPortableArchive(file)
     }
 
     private fun requireCurrentArchive(file: File) =
         requireCurrentWorkspaceArchive(file, json, MAX_MANIFEST_BYTES)
 
-    private fun verifyPortableArchive(file: File, baseFile: File? = null) {
+    private fun verifyPortableArchive(file: File) {
         val budget = WorkspaceArchiveBudget()
         val verificationRoot = File(context.cacheDir, ".workspace-verify-${UUID.randomUUID()}")
         var failure: Throwable? = null
@@ -922,9 +896,9 @@ class WorkspaceArchiveService(
             var manifest: WorkspaceArchiveManifest? = null
             var settings: Settings? = null
             var stagedDatabase: File? = null
-            openPortableInput(file, baseFile, budget).use { zipIn ->
+            openPortableInput(file, budget).use { zipIn ->
                 val first = zipIn.nextEntry ?: error("Workspace archive is empty")
-                if (zipIn !is BudgetedArchiveInput) budget.recordZipEntry()
+                budget.recordZipEntry()
                 val firstName = WorkspaceArchivePathSafety.normalize(first.name)
                 require(firstName == "manifest.json" && !first.isDirectory) {
                     "Portable workspace manifest must be the first ZIP entry"
@@ -936,7 +910,7 @@ class WorkspaceArchiveService(
                 seen += "manifest.json"
                 while (true) {
                     val entry = zipIn.nextEntry ?: break
-                    if (zipIn !is BudgetedArchiveInput) budget.recordZipEntry()
+                    budget.recordZipEntry()
                     val name = WorkspaceArchivePathSafety.normalize(entry.name)
                     require(seen.add(name)) { "Duplicate ZIP entry: $name" }
                     require(name in expected && !entry.isDirectory) { "Unexpected ZIP entry: $name" }
@@ -951,7 +925,7 @@ class WorkspaceArchiveService(
                                 onFileBytes = budget::recordWorkspaceBytes,
                                 onReadBytes = { bytes ->
                                     budget.recordTarBytes(bytes)
-                                    if (zipIn !is BudgetedArchiveInput) budget.recordZipDecompressedBytes(bytes)
+                                    budget.recordZipDecompressedBytes(bytes)
                                 },
                             )
                             require(digest.length == descriptor.length) { "Payload length mismatch: $name" }
@@ -1300,7 +1274,6 @@ class WorkspaceArchiveService(
         includeDatabase: Boolean,
         includeFiles: Boolean,
         archiveCleanupFile: File? = null,
-        baseFile: File? = null,
     ): WorkspaceArchiveRestoreResult {
         val staging = File(context.filesDir, ".workspace-restore-${UUID.randomUUID()}.partial")
         val budget = WorkspaceArchiveBudget()
@@ -1310,13 +1283,9 @@ class WorkspaceArchiveService(
         var failure: Throwable? = null
         var restoreResult: WorkspaceArchiveRestoreResult? = null
         try {
-            val prepared = timedBackupPhase(BackupPhase.ZIP_EXTRACT) {
-                extractPortableArchive(file, staging, includeDatabase, budget, baseFile)
-            }
+            val prepared = extractPortableArchive(file, staging, includeDatabase, budget)
             val warnings = mutableListOf<String>()
-            val preparedWorkspaces = timedBackupPhase(BackupPhase.WORKSPACE_EXTRACT) {
-                prepareWorkspaceStaging(prepared, staging, warnings, budget)
-            }
+            val preparedWorkspaces = prepareWorkspaceStaging(prepared, staging, warnings, budget)
             if (prepared.manifest.legacyFilesIncluded == true) {
                 listOf(FileFolders.UPLOAD, FileFolders.SKILLS, FileFolders.FONTS).forEach { folder ->
                     WorkspaceArchivePathSafety.ensureDirectory(File(prepared.legacyDirectory, folder))
@@ -1410,11 +1379,10 @@ class WorkspaceArchiveService(
         staging: File,
         includeDatabase: Boolean,
         budget: WorkspaceArchiveBudget,
-        baseFile: File?,
     ): PreparedPortableArchive {
-        openPortableInput(file, baseFile, budget, allowLegacyRestore = true).use { zipIn ->
+        openPortableInput(file, budget).use { zipIn ->
             val first = zipIn.nextEntry ?: error("Workspace archive is empty")
-            if (zipIn !is BudgetedArchiveInput) budget.recordZipEntry()
+            budget.recordZipEntry()
             require(WorkspaceArchivePathSafety.normalize(first.name) == "manifest.json" && !first.isDirectory) {
                 "Portable workspace manifest must be the first ZIP entry"
             }
@@ -1435,7 +1403,7 @@ class WorkspaceArchiveService(
             while (true) {
                 val entry = zipIn.nextEntry ?: break
                 entryCount++
-                if (zipIn !is BudgetedArchiveInput) budget.recordZipEntry()
+                budget.recordZipEntry()
                 require(entryCount <= MAX_ZIP_ENTRIES) { "Too many ZIP entries" }
                 val name = WorkspaceArchivePathSafety.normalize(entry.name)
                 require(seen.add(name)) { "Duplicate ZIP entry: $name" }
@@ -1847,7 +1815,6 @@ class WorkspaceArchiveService(
                 )
                 recoveryJournal = closing
                 databaseCloseAttempted = true
-                currentCoroutineContext()[BackupTimingSession]?.restarting()
                 closeDatabaseAndExitAfterSwap(
                     staged = prepared.databaseFiles,
                     recovery = databaseRecoveryDirectory,
@@ -2282,11 +2249,8 @@ class WorkspaceArchiveService(
         return json.decodeFromString<WorkspaceArchiveManifest>(text).also { it.validate() }
     }
 
-    private fun openPortableInput(
-        file: File, baseFile: File?, budget: WorkspaceArchiveBudget, allowLegacyRestore: Boolean = false,
-    ): ZipInputStream {
-        if (ArchiveIncremental.isIncremental(file)) return ArchiveIncremental.open(file, baseFile, budget, allowLegacyRestore)
-        ArchiveIncremental.checkedDirectory(file, budget)
+    private fun openPortableInput(file: File, budget: WorkspaceArchiveBudget): ZipInputStream {
+        requireValidArchiveZipDirectory(file, budget)
         budget.checkCompressedFile(file)
         return ZipInputStream(BufferedInputStream(FileInputStream(file), BUFFER_SIZE))
     }
@@ -2349,7 +2313,7 @@ class WorkspaceArchiveService(
             if (read == 0) continue
             length = Math.addExact(length, read.toLong())
             require(length <= maxBytes) { "Archive entry exceeds size limit" }
-            if (input !is BudgetedArchiveInput) budget?.recordZipDecompressedBytes(read.toLong())
+            budget?.recordZipDecompressedBytes(read.toLong())
             if (stagingBudget != null) {
                 if (stagingRoot != null) {
                     stagingBudget.recordStagingBytes(read.toLong(), stagingRoot)

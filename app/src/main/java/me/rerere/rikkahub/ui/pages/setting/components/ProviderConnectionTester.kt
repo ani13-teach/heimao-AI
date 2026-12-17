@@ -37,6 +37,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
@@ -143,6 +144,7 @@ fun ProviderConnectionTester(
                                     ),
                                     params = TextGenerationParams(
                                         model = selectedModel,
+                                        reasoningLevel = ReasoningLevel.LOW,
                                         customHeaders = selectedModel.customHeaders,
                                         customBody = selectedModel.customBodies.filterNot {
                                             it.key.equals("stream", ignoreCase = true)

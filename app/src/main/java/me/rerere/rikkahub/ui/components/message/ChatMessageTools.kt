@@ -47,6 +47,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.codemodeExecution
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.validationFailure
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.BubbleChatQuestion
 import me.rerere.hugeicons.stroke.Cancel01
@@ -59,6 +60,7 @@ import me.rerere.rikkahub.data.ai.tools.chatImageTask
 import me.rerere.rikkahub.data.ai.tools.isChatImageTool
 import me.rerere.rikkahub.data.db.entity.WorkspaceAptPlanEntity
 import me.rerere.rikkahub.data.workspace.WorkspaceAptPlanService
+import me.rerere.rikkahub.ui.components.message.tools.DefaultToolPreview
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIContext
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIRegistry
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
@@ -118,6 +120,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         return
     }
 
+    val validationFailure = tool.validationFailure
     val renderer = remember(tool.toolName) { ToolUIRegistry.resolve(tool.toolName) }
     val context = remember(tool, loading) {
         ToolUIContext(
@@ -161,13 +164,13 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     val images = tool.output.filterIsInstance<UIMessagePart.Image>()
 
     // 摘要由注册的渲染器决定; 图片输出与拒绝原因为所有工具通用
-    val hasExtraContent = renderer.hasSummary(context) || isDenied || images.isNotEmpty() || (isPending && isAptExecution)
+    val hasExtraContent = validationFailure != null || renderer.hasSummary(context) || isDenied || images.isNotEmpty() || (isPending && isAptExecution)
 
     ControlledChainOfThoughtStep(
         expanded = expanded,
         onExpandedChange = { expanded = it },
         icon = {
-            if (loading) {
+            if (loading && validationFailure == null) {
                 DotLoading(
                     size = 10.dp
                 )
@@ -182,10 +185,10 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         },
         label = {
             Text(
-                text = renderer.title(context),
+                text = if (validationFailure != null) "未执行 · ${renderer.title(context)}" else renderer.title(context),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.shimmer(isLoading = loading),
+                modifier = Modifier.shimmer(isLoading = loading && validationFailure == null),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -232,7 +235,15 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         content = if (hasExtraContent) {
             {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    renderer.Summary(context)
+                    if (validationFailure != null) {
+                        Text(
+                            text = "未执行：$validationFailure",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    } else {
+                        renderer.Summary(context)
+                    }
                     if (!loading && tool.canRetryChatImage() && onToolApproval != null) {
                         TextButton(onClick = { onToolApproval(tool.toolCallId, true, IMAGE_RETRY_ACTION) }) {
                             Text(if (tool.chatImageTask?.images?.isNotEmpty() == true) "重试剩余图片" else "重试生图")
@@ -319,10 +330,14 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
             ),
             onDismissRequest = { showResult = false },
             content = {
-                renderer.Preview(
-                    context = context,
-                    onDismissRequest = { showResult = false },
-                )
+                if (validationFailure != null) {
+                    DefaultToolPreview(context = context)
+                } else {
+                    renderer.Preview(
+                        context = context,
+                        onDismissRequest = { showResult = false },
+                    )
+                }
             },
         )
     }

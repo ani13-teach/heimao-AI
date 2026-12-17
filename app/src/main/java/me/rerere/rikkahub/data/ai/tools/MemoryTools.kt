@@ -16,7 +16,7 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.AssistantMemory
 
-/** 内置记忆工具名。日志用它把记忆失败和普通工具失败分开记。 */
+/** 包含旧版工具名，用于过滤历史请求、保留日志识别并防止外部工具占用。 */
 internal val MEMORY_TOOL_NAMES: Set<String> = setOf(
     "memory_tool",
     "memory_read",

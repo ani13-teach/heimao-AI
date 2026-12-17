@@ -51,18 +51,25 @@ fun WorkspaceCwdPickerSheet(
     currentCwd: String?,
     onSelectCwd: (String?) -> Unit,
     onDismiss: () -> Unit,
+    title: String? = null,
+    confirmLabel: String? = null,
+    allowReset: Boolean = true,
+    excludedPaths: Set<String> = emptySet(),
 ) {
     val workspaceRepository: WorkspaceRepository = koinInject()
 
     var browsePath by remember(workspaceId, currentCwd) { mutableStateOf(fromAbsolutePath(currentCwd)) }
     var entries by remember(workspaceId) { mutableStateOf<List<WorkspaceFileEntry>>(emptyList()) }
     var loading by remember(workspaceId) { mutableStateOf(true) }
+    var loadError by remember(workspaceId) { mutableStateOf<String?>(null) }
+    var retry by remember { mutableStateOf(0) }
     var activeLoadKey by remember(workspaceId) { mutableStateOf<Pair<String, String>?>(null) }
 
-    LaunchedEffect(workspaceId, browsePath) {
+    LaunchedEffect(workspaceId, browsePath, retry) {
         val loadKey = workspaceId to browsePath
         activeLoadKey = loadKey
         loading = true
+        loadError = null
         try {
             val result = withContext(Dispatchers.IO) {
                 workspaceRepository.listFiles(workspaceId, WorkspaceStorageArea.FILES, browsePath)
@@ -73,9 +80,10 @@ fun WorkspaceCwdPickerSheet(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             if (activeLoadKey == loadKey) {
                 entries = emptyList()
+                loadError = error.message ?: "读取目录失败"
                 loading = false
             }
         }
@@ -90,11 +98,11 @@ fun WorkspaceCwdPickerSheet(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = stringResource(R.string.workspace_cwd_select_directory),
+                text = title ?: stringResource(R.string.workspace_cwd_select_directory),
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
             )
             Text(
-                text = stringResource(R.string.workspace_cwd_select_desc),
+                text = if (allowReset) stringResource(R.string.workspace_cwd_select_desc) else "选择所选文件的目标位置。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -123,13 +131,20 @@ fun WorkspaceCwdPickerSheet(
             }
 
             HorizontalDivider()
+            if (loading) androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            loadError?.let { message ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(message, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { retry++ }) { Text("重试") }
+                }
+            }
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 350.dp),
             ) {
-                val dirs = entries.filter { it.isDirectory }
+                val dirs = entries.filter { entry -> entry.isDirectory && excludedPaths.none { entry.path == it || entry.path.startsWith("$it/") } }
                 items(dirs, key = { it.path }) { entry ->
                     ListItem(
                         headlineContent = {
@@ -154,7 +169,7 @@ fun WorkspaceCwdPickerSheet(
                     )
                 }
 
-                if (!loading && dirs.isEmpty()) {
+                if (!loading && loadError == null && dirs.isEmpty()) {
                     item {
                         Text(
                             text = stringResource(R.string.workspace_cwd_no_subdirectories),
@@ -173,7 +188,7 @@ fun WorkspaceCwdPickerSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (currentCwd != null) {
+                if (allowReset && currentCwd != null) {
                     TextButton(onClick = {
                         onSelectCwd(null)
                         onDismiss()
@@ -181,11 +196,11 @@ fun WorkspaceCwdPickerSheet(
                         Text(stringResource(R.string.workspace_cwd_reset))
                     }
                 }
-                FilledTonalButton(onClick = {
+                FilledTonalButton(enabled = !loading && loadError == null, onClick = {
                     onSelectCwd(toAbsolutePath(browsePath))
                     onDismiss()
                 }) {
-                    Text(stringResource(R.string.workspace_cwd_set))
+                    Text(confirmLabel ?: stringResource(R.string.workspace_cwd_set))
                 }
             }
         }

@@ -38,6 +38,7 @@ data class UIMessage(
     val translation: String? = null,
     // 自动压缩只替换请求上下文，不删除历史；摘要随原消息的 JSON 持久化。
     val contextCompression: ContextCompression? = null,
+    val memoryContextEvents: List<MemoryContextEvent> = emptyList(),
     // 请求期间临时拼出来的内部消息（系统提示、注入、时间提醒等）；该标记仅在内存中使用，不落库
     @Transient
     val isSynthetic: Boolean = false,

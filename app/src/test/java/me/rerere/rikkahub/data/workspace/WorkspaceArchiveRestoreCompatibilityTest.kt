@@ -7,6 +7,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -14,7 +15,10 @@ class WorkspaceArchiveRestoreCompatibilityTest {
     @get:Rule val temporary = TemporaryFolder()
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     private val linuxBytes = "synthetic-linux".toByteArray()
-    private val linux = WorkspaceArchivePayload("environments/shared-linux.tar", linuxBytes.size.toLong(), ArchiveIncremental.digest(linuxBytes))
+    private val linux = WorkspaceArchivePayload(
+        "environments/shared-linux.tar", linuxBytes.size.toLong(),
+        MessageDigest.getInstance("SHA-256").digest(linuxBytes).joinToString("") { "%02x".format(it) },
+    )
 
     private fun payload(value: WorkspaceArchivePayload) = json.encodeToJsonElement(WorkspaceArchivePayload.serializer(), value)
     private fun legacy(label: String = "base"): JsonObject {
@@ -106,61 +110,29 @@ class WorkspaceArchiveRestoreCompatibilityTest {
             zip.putNextEntry(ZipEntry(path)); zip.write(bytes); zip.closeEntry()
         } }
     }
-    private fun entries(label: String) = linkedMapOf("manifest.json" to legacy(label).toString().toByteArray(), linux.path to linuxBytes)
-    private fun delta(base: Map<String, ByteArray>, current: Map<String, ByteArray>, runtime: String = ""): File {
-        val recipe = IncrementalArchiveManifest(version = 1, runtime = runtime,
-            baseManifestSha256 = ArchiveIncremental.digest(base.getValue("manifest.json")),
-            entries = current.map { (path, bytes) -> ArchiveIncremental.describe(path, bytes).copy(fromBase = path != "manifest.json") })
-        return zip(linkedMapOf(ArchiveIncremental.INDEX_PATH to json.encodeToString(recipe).toByteArray(),
-            "manifest.json" to current.getValue("manifest.json")))
-    }
-    private fun readDelta(delta: File, base: File): Map<String, ByteArray> = linkedMapOf<String, ByteArray>().also { result ->
-        ArchiveIncremental.open(delta, base, allowLegacyRestore = true).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                result[entry.name] = zip.readBytes()
-                zip.closeEntry()
-            }
-        }
+
+    @Test fun `only restore entry accepts legacy Linux full backups`() {
+        val file = zip(linkedMapOf("manifest.json" to legacy().toString().toByteArray(), linux.path to linuxBytes))
+        requireRestorableWorkspaceArchive(file, json, 2L * 1024 * 1024)
+        assertTrue(runCatching { requireCurrentWorkspaceArchive(file, json, 2L * 1024 * 1024) }.isFailure)
     }
 
-    @Test fun `legacy v1 incremental restores with raw base digest and missing runtime`() {
-        val base = entries("base")
-        val current = entries("current")
-        // Old writers omitted the runtime field, unlike current encodeDefaults writers.
-        val incremental = delta(base, current)
-        val noRuntimeRecipe = json.encodeToString(IncrementalArchiveManifest(version = 1,
-            baseManifestSha256 = ArchiveIncremental.digest(base.getValue("manifest.json")),
-            entries = current.map { (path, bytes) -> ArchiveIncremental.describe(path, bytes).copy(fromBase = path != "manifest.json") }))
-            .replace("\"runtime\":\"\",", "")
-        val missingRuntime = zip(linkedMapOf(ArchiveIncremental.INDEX_PATH to noRuntimeRecipe.toByteArray(), "manifest.json" to current.getValue("manifest.json")))
-        for (file in listOf(incremental, missingRuntime)) {
-            val restored = readDelta(file, zip(base))
-            current.forEach { (path, bytes) -> assertArrayEquals(bytes, restored.getValue(path)) }
-        }
-        requireRestorableWorkspaceArchive(zip(base), json, 2L * 1024 * 1024)
-        assertTrue(runCatching { requireCurrentWorkspaceArchive(zip(base), json, 2L * 1024 * 1024) }.isFailure)
-        assertTrue(runCatching { ArchiveIncremental.open(incremental, zip(base)) }.isFailure)
+    @Test fun `portable full backups pass both manifest checks`() {
+        val manifest = json.encodeToString(WorkspaceArchiveManifest(createdAt = 1)).toByteArray()
+        val file = zip(mapOf("manifest.json" to manifest))
+        requireCurrentWorkspaceArchive(file, json, 2L * 1024 * 1024)
+        requireRestorableWorkspaceArchive(file, json, 2L * 1024 * 1024)
     }
 
-    @Test fun `legacy incremental rejects wrong base payload tampering and portable pairing`() {
-        val base = entries("base")
-        val current = entries("current")
-        val incremental = delta(base, current)
-        assertTrue(runCatching { readDelta(incremental, zip(entries("wrong"))) }.isFailure)
-        assertTrue(runCatching { readDelta(incremental, zip(base + (linux.path to "tampered-linux!".toByteArray()))) }.isFailure)
-        assertTrue(runCatching { readDelta(delta(base, current, "portable-v1"), zip(base)) }.isFailure)
-        val portable = linkedMapOf("manifest.json" to json.encodeToString(WorkspaceArchiveManifest(createdAt = 1)).toByteArray())
-        assertTrue(runCatching { readDelta(delta(portable, portable), zip(portable)) }.isFailure)
-        assertTrue(runCatching { readDelta(delta(base, portable), zip(base)) }.isFailure)
-        assertTrue(runCatching { ArchiveIncremental.plan(zip(base), current.map { ArchiveIncremental.describe(it.key, it.value) }) }.isFailure)
-        val recipe = IncrementalArchiveManifest(version = 1, baseManifestSha256 = "0".repeat(64), entries = listOf(ArchiveIncremental.describe("manifest.json", byteArrayOf())))
-        assertTrue(runCatching { ArchiveIncremental.encode(recipe) }.isFailure)
-        val currentPlan = ArchiveIncremental.plan(zip(portable), portable.map { ArchiveIncremental.describe(it.key, it.value) })
-        assertEquals(2, currentPlan.version)
-        assertEquals("portable-v1", currentPlan.runtime)
-        val encoded = json.parseToJsonElement(ArchiveIncremental.encode(currentPlan).toString(Charsets.UTF_8)).jsonObject
-        assertEquals(2, encoded.getValue("version").jsonPrimitive.int)
-        assertEquals("portable-v1", encoded.getValue("runtime").jsonPrimitive.content)
+    @Test fun `incremental backups are rejected even with a valid v2 manifest`() {
+        val manifest = json.encodeToString(WorkspaceArchiveManifest(createdAt = 1)).toByteArray()
+        val file = zip(linkedMapOf("incremental.json" to "{}".toByteArray(), "manifest.json" to manifest))
+        val message = "仅支持完整备份，请选择完整备份文件"
+        assertEquals(message, assertThrows(IllegalArgumentException::class.java) {
+            requireRestorableWorkspaceArchive(file, json, 2L * 1024 * 1024)
+        }.message)
+        assertEquals(message, assertThrows(IllegalArgumentException::class.java) {
+            requireCurrentWorkspaceArchive(file, json, 2L * 1024 * 1024)
+        }.message)
     }
 }

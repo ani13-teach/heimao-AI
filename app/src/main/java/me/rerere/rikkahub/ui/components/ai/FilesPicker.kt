@@ -139,7 +139,7 @@ internal fun FilesPicker(
             modifier = Modifier.fillMaxWidth()
         )
 
-        if (workspaces.isNotEmpty()) {
+        run {
             WorkspacePickerListItem(
                 assistant = assistant,
                 workspaces = workspaces,
@@ -147,11 +147,11 @@ internal fun FilesPicker(
                 onSetWorkspaceBinding = onSetWorkspaceBinding,
                 onNavigateToDetail = { id ->
                     onDismiss()
-                    navController.navigate(Screen.WorkspaceDetail(id))
+                    navController.navigate(Screen.WorkspaceDetail(id, conversation.workspaceCwd.orEmpty().removePrefix("/workspace").trimStart('/'), conversation.id.toString()))
                 },
                 onNavigateToTerminal = { id ->
                     onDismiss()
-                    navController.navigate(Screen.WorkspaceTerminal(id))
+                    navController.navigate(Screen.WorkspaceTerminal(id, conversation.workspaceCwd.orEmpty().removePrefix("/workspace").trimStart('/')))
                 },
                 onNavigateToManage = {
                     onDismiss()
@@ -305,7 +305,7 @@ private fun WorkspacePickerListItem(
                 if (boundWorkspace != null) {
                     IconButton(onClick = { onNavigateToDetail(boundWorkspace.id) }) {
                         Icon(
-                            imageVector = HugeIcons.Settings02,
+                            imageVector = HugeIcons.Folder01,
                             contentDescription = stringResource(R.string.workspace_detail),
                         )
                     }

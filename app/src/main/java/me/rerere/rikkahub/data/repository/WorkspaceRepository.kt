@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.repository
 
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -18,10 +19,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.rerere.rikkahub.data.workspace.WorkspaceReadWriteLock
 import kotlinx.coroutines.withContext
-import me.rerere.rikkahub.data.db.dao.WorkspaceAuditDAO
 import me.rerere.rikkahub.data.db.dao.WorkspaceAptPlanDAO
 import me.rerere.rikkahub.data.db.dao.WorkspaceDAO
-import me.rerere.rikkahub.data.db.entity.WorkspaceAuditEvent
 import me.rerere.rikkahub.data.db.entity.WorkspaceAptPlanState
 import me.rerere.rikkahub.data.db.entity.WorkspaceAptPlanEntity
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
@@ -52,7 +51,11 @@ import me.rerere.rikkahub.data.workspace.WorkspaceMaintenanceLease
 import me.rerere.rikkahub.data.workspace.WorkspaceRuntimeCoordinator
 import me.rerere.rikkahub.data.workspace.WorkspaceRuntimeGates
 import me.rerere.rikkahub.data.workspace.WorkspaceRuntimeLease
-import me.rerere.rikkahub.data.workspace.sanitizeWorkspaceAuditEvent
+import kotlinx.serialization.json.JsonObject
+import me.rerere.rikkahub.data.workspace.NativeSearchOptions
+import me.rerere.rikkahub.data.workspace.executeNativeSearch
+import me.rerere.rikkahub.data.workspace.NativeFileResult
+import me.rerere.rikkahub.data.workspace.executeNativeFileOperation
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.workspace.RootfsInstallProgress
 import me.rerere.workspace.RootfsInstaller
@@ -69,18 +72,21 @@ import me.rerere.workspace.WorkspaceStorageArea
 import me.rerere.workspace.hasUsableFullRootfs
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.File
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.uuid.Uuid
 
+// Keep native file processing on one worker so concurrent chats do not parse large files together.
+private val nativeFileDispatcher = Dispatchers.IO.limitedParallelism(1)
+
 class WorkspaceRepository(
     private val dao: WorkspaceDAO,
     private val manager: WorkspaceManager,
     private val rootfsInstaller: RootfsInstaller,
     private val assistantWorkspaceBindingCoordinator: AssistantWorkspaceBindingCoordinator,
-    private val auditDao: WorkspaceAuditDAO,
     private val workspaceAptPlanDao: WorkspaceAptPlanDAO,
     private val workspaceCatalogMutationLock: WorkspaceCatalogMutationLock,
     private val workspaceRuntimeCoordinator: WorkspaceRuntimeCoordinator = WorkspaceRuntimeCoordinator(),
@@ -225,33 +231,17 @@ class WorkspaceRepository(
 
     suspend fun getAll(): List<WorkspaceEntity> = projectEnvironments(dao.getAll())
 
-    fun recentAuditFlow(
-        workspaceId: String,
-        limit: Int = DEFAULT_AUDIT_LIMIT,
-    ): Flow<List<WorkspaceAuditEvent>> = auditDao.getRecentFlow(
-        workspaceId = workspaceId,
-        limit = limit.coerceIn(1, MAX_AUDIT_LIMIT),
-    )
-
-    suspend fun getRecentAudit(
-        workspaceId: String,
-        limit: Int = DEFAULT_AUDIT_LIMIT,
-    ): List<WorkspaceAuditEvent> = auditDao.getRecent(
-        workspaceId = workspaceId,
-        limit = limit.coerceIn(1, MAX_AUDIT_LIMIT),
-    )
-
-    /** Persist an application-side audit event without ever affecting the tool result. */
-    suspend fun recordWorkspaceAudit(event: WorkspaceAuditEvent) {
-        withContext(NonCancellable + Dispatchers.IO) {
-            runCatching {
-                auditDao.insert(sanitizeWorkspaceAuditEvent(event))
-            }.onFailure {
-                // Do not include command/path/details or exception text: they may contain secrets.
-                Log.w(TAG, "Failed to persist workspace audit event")
+    suspend fun storageUsage(id: String): WorkspaceStorageUsage =
+        withStorageAreaLock(id, WorkspaceStorageArea.FILES, readOnly = true) {
+            withContext(Dispatchers.IO) {
+                val workspace = dao.getById(id) ?: error("Workspace not found: $id")
+                WorkspaceStorageUsage(
+                    filesBytes = workspaceDirectoryBytes(manager.filesDir(workspace.root)),
+                    runtimeBytes = workspaceDirectoryBytes(manager.homeDir(workspace.root)) +
+                        workspaceDirectoryBytes(manager.tempDir(workspace.root)),
+                )
             }
         }
-    }
 
     /**
      * Global catalog lock shared by all Room/catalog mutations, restore, and archive snapshots.
@@ -487,6 +477,87 @@ class WorkspaceRepository(
         }
     }
 
+    suspend fun listFilePage(id: String, path: String, offset: Int, limit: Int) =
+        withStorageAreaLock(id, WorkspaceStorageArea.FILES, readOnly = true) {
+            withContext(Dispatchers.IO) {
+                val workspace = dao.getById(id) ?: error("Workspace not found: $id")
+                manager.listFilePage(workspace.root, path, offset, limit)
+            }
+        }
+
+    suspend fun browserPage(
+        id: String, area: WorkspaceStorageArea, path: String, offset: Int,
+        query: String, sort: me.rerere.workspace.WorkspaceFileSort,
+    ) = withStorageAreaLock(id, area, readOnly = true) {
+        withContext(Dispatchers.IO) {
+            val workspace = dao.getById(id) ?: error("工作区不存在")
+            manager.browserPage(workspace.root, area, path, offset, 100, query, sort)
+        }
+    }
+
+    fun observeDirectory(id: String, area: WorkspaceStorageArea, path: String): Flow<Unit> = kotlinx.coroutines.flow.callbackFlow {
+        val directory = withContext(Dispatchers.IO) {
+            val workspace = dao.getById(id) ?: error("工作区不存在")
+            manager.browserDirectory(workspace.root, area, path)
+        }
+        val observer = object : android.os.FileObserver(
+            directory.absolutePath,
+            CREATE or DELETE or MOVED_FROM or MOVED_TO or CLOSE_WRITE or DELETE_SELF or MOVE_SELF,
+        ) {
+            override fun onEvent(event: Int, path: String?) { trySend(Unit) }
+        }
+        observer.startWatching()
+        trySend(Unit)
+        awaitClose { observer.stopWatching() }
+    }
+
+    suspend fun workspaceLinkEntry(id: String, path: String): WorkspaceFileEntry =
+        withStorageAreaLock(id, WorkspaceStorageArea.FILES, readOnly = true) {
+            withContext(Dispatchers.IO) {
+                val workspace = dao.getById(id) ?: error("工作区不存在")
+                val file = manager.browserDirectory(workspace.root, WorkspaceStorageArea.FILES, path)
+                require(file.exists()) { "工作区文件不存在：$path" }
+                require(file.isDirectory || file.isFile) { "无法打开此文件：$path" }
+                WorkspaceFileEntry(
+                    path = file.relativeTo(manager.filesDir(workspace.root).canonicalFile).invariantSeparatorsPath,
+                    name = file.name,
+                    isDirectory = file.isDirectory,
+                    sizeBytes = if (file.isFile) file.length() else 0L,
+                    updatedAt = file.lastModified(),
+                )
+            }
+        }
+
+    suspend fun readDocument(id: String, path: String) = withStorageAreaLock(id, WorkspaceStorageArea.FILES, readOnly = true) {
+        withContext(Dispatchers.IO) {
+            val workspace = dao.getById(id) ?: error("工作区不存在")
+            manager.readDocument(workspace.root, path)
+        }
+    }
+
+    suspend fun saveDocument(id: String, path: String, text: String, expectedRevision: String) =
+        withStorageAreaLock(id, WorkspaceStorageArea.FILES) {
+            withContext(Dispatchers.IO) {
+                val workspace = dao.getById(id) ?: error("工作区不存在")
+                manager.saveDocument(workspace.root, path, text, expectedRevision)
+            }
+        }
+
+    suspend fun createDirectory(id: String, path: String) = withStorageAreaLock(id, WorkspaceStorageArea.FILES) {
+        withContext(Dispatchers.IO) {
+            val workspace = dao.getById(id) ?: error("工作区不存在")
+            manager.createDirectory(workspace.root, path)
+        }
+    }
+
+    suspend fun readTextPage(id: String, path: String, offset: Long, limit: Int, area: WorkspaceStorageArea = WorkspaceStorageArea.FILES) =
+        withStorageAreaLock(id, area, readOnly = true) {
+            val workspace = dao.getById(id) ?: error("Workspace not found: $id")
+            runInterruptible(Dispatchers.IO) {
+                manager.readTextPage(workspace.root, path, offset, limit, area)
+            }
+        }
+
     /** Validates an AI cwd through the workspace file API and returns its canonical UI form. */
     suspend fun requireWorkspaceDirectory(id: String, absolutePath: String): String =
         withStorageAreaLock(id, WorkspaceStorageArea.FILES) {
@@ -507,6 +578,24 @@ class WorkspaceRepository(
             val workspace = dao.getById(id) ?: error("Workspace not found: $id")
             manager.ensureWorkspaceFiles(workspace.root)
             manager.readText(workspace.root, path)
+        }
+    }
+
+    internal suspend fun searchNativeFiles(id: String, path: String, options: NativeSearchOptions): JsonObject =
+        withStorageAreaLock(id, WorkspaceStorageArea.FILES, readOnly = true) {
+            val workspace = dao.getById(id) ?: error("Workspace not found: $id")
+            runInterruptible(nativeFileDispatcher) { executeNativeSearch(manager, workspace.root, path, options) }
+        }
+
+    internal suspend fun executeNativeFileOperation(
+        id: String,
+        path: String,
+        outputPath: String? = null,
+        operation: (java.io.Reader) -> NativeFileResult,
+    ): JsonObject = withStorageAreaLock(id, WorkspaceStorageArea.FILES, readOnly = outputPath == null) {
+        val workspace = dao.getById(id) ?: error("Workspace not found: $id")
+        runInterruptible(nativeFileDispatcher) {
+            executeNativeFileOperation(manager, workspace.root, path, outputPath, operation)
         }
     }
 
@@ -571,14 +660,14 @@ class WorkspaceRepository(
         area: WorkspaceStorageArea,
         destinationPath: String,
         source: WorkspaceImportDocument,
+        onProgress: (String) -> Unit = {},
     ): WorkspaceFileEntry = withStorageAreaLock(id, area) {
         withContext(Dispatchers.IO) {
             val workspace = dao.getById(id) ?: error("Workspace not found: $id")
             manager.ensureWorkspaceFiles(workspace.root)
             val importContext = currentCoroutineContext()
-            manager.importDirectory(workspace.root, destinationPath, area, source) {
-                importContext.ensureActive()
-            }
+            manager.importDirectory(workspace.root, destinationPath, area, source,
+                checkActive = { importContext.ensureActive() }, onProgress = onProgress)
         }
     }
 
@@ -590,6 +679,19 @@ class WorkspaceRepository(
         withContext(Dispatchers.IO) {
             val workspace = dao.getById(id) ?: error("Workspace not found: $id")
             manager.fileSize(workspace.root, path, area)
+        }
+    }
+
+    suspend fun exportZip(
+        id: String,
+        area: WorkspaceStorageArea,
+        paths: List<String>,
+        outputStream: OutputStream,
+    ) = withStorageAreaLock(id, area, readOnly = true) {
+        withContext(Dispatchers.IO) {
+            val workspace = dao.getById(id) ?: error("Workspace not found: $id")
+            val exportContext = currentCoroutineContext()
+            manager.exportZip(workspace.root, paths, area, outputStream) { exportContext.ensureActive() }
         }
     }
 
@@ -1484,8 +1586,6 @@ class WorkspaceRepository(
     companion object {
         private const val TAG = "WorkspaceRepository"
         private const val MAX_PREVIEW_BYTES = 512L * 1024
-        private const val DEFAULT_AUDIT_LIMIT = 50
-        private const val MAX_AUDIT_LIMIT = 200
 
         /** The simulated resolver read is bounded; it never changes the rootfs. */
         private const val SHARED_APT_SIMULATION_TIMEOUT_MILLIS = 120_000L
@@ -1493,6 +1593,20 @@ class WorkspaceRepository(
         /** A real package change can legitimately take much longer than a simulation. */
         private const val SHARED_APT_EXECUTION_TIMEOUT_MILLIS = 15 * 60 * 1_000L
     }
+}
+
+data class WorkspaceStorageUsage(val filesBytes: Long, val runtimeBytes: Long)
+
+internal fun workspaceDirectoryBytes(root: File): Long {
+    if (!java.nio.file.Files.isDirectory(root.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return 0L
+    var bytes = 0L
+    java.nio.file.Files.walkFileTree(root.toPath(), object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+        override fun visitFile(path: java.nio.file.Path, attributes: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
+            if (attributes.isRegularFile) bytes += attributes.size()
+            return java.nio.file.FileVisitResult.CONTINUE
+        }
+    })
+    return bytes
 }
 
 internal fun normalizeWorkspaceDirectoryPath(path: String): String {

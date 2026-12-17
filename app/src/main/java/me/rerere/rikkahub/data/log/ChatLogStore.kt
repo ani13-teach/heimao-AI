@@ -95,6 +95,9 @@ class ChatLogStore(
     val cacheDiagnosticsEnabled: Boolean
         get() = ChatLogCategory.CACHE in settingsStore.settingsFlow.value.chatLogCategories
 
+    val errorLogsEnabled: Boolean
+        get() = ChatLogCategory.ERROR in settingsStore.settingsFlow.value.chatLogCategories
+
     private val reasoningDiagnosticsEnabled: Boolean
         get() = ChatLogCategory.REASONING in settingsStore.settingsFlow.value.chatLogCategories
 
@@ -128,19 +131,22 @@ class ChatLogStore(
                 cacheDiagnostic = diagnostic,
                 stepId = stepId,
                 cacheReadReported = usage?.cacheReadReported,
+                cacheWriteReported = usage?.cacheWriteReported,
             )
         )
     }
 
     /** 记一次工具调用失败。成功不记。 */
-    fun recordToolFailure(toolName: String, error: Throwable) {
+    fun recordToolFailure(toolName: String, error: Throwable, input: ToolCallInput? = null) {
+        if (!errorLogsEnabled) return
         record(
             ChatLogEntry.ToolFailure(
                 timestamp = System.currentTimeMillis(),
                 toolName = sanitizeLogText(toolName),
                 errorType = error.javaClass.name,
-                errorMessage = sanitizeLogText(error.message ?: ""),
+                errorMessage = sanitizeToolFailureMessage(error.message ?: "", input),
                 upstreamCode = extractUpstreamCode(error),
+                input = input?.sanitized(),
             )
         )
     }
@@ -151,7 +157,9 @@ class ChatLogStore(
         action: String?,
         recordId: Int?,
         error: Throwable,
+        input: ToolCallInput? = null,
     ) {
+        if (!errorLogsEnabled) return
         record(
             ChatLogEntry.MemoryFailure(
                 timestamp = System.currentTimeMillis(),
@@ -159,7 +167,8 @@ class ChatLogStore(
                 action = action?.let(::sanitizeLogText),
                 recordId = recordId,
                 errorType = error.javaClass.name,
-                errorMessage = sanitizeLogText(error.message ?: ""),
+                errorMessage = sanitizeToolFailureMessage(error.message ?: "", input),
+                input = input?.sanitized(),
             )
         )
     }

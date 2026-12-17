@@ -23,6 +23,7 @@ class KotlinWorkspaceShellRunner(private val pythonExecutor: WorkspacePythonExec
         private val deadline = System.nanoTime() + context.timeoutMillis.coerceIn(1, WorkspaceManager.MAX_COMMAND_TIMEOUT_MS) * 1_000_000
         private var cwd = "/workspace" + context.cwd.trim('/').let { if (it.isEmpty()) "" else "/$it" }
         private var truncated = false
+        private var directPythonResult: WorkspaceCommandResult? = null
         private val roots = listOf(
             "/workspace" to context.filesDir,
             "/root" to (context.homeDir ?: context.filesDir),
@@ -35,8 +36,8 @@ class KotlinWorkspaceShellRunner(private val pythonExecutor: WorkspacePythonExec
         }
         private fun remaining() = ((deadline - System.nanoTime()) / 1_000_000).coerceAtLeast(1)
         private fun bounded(text: String): String {
-            if (text.length > MAX_OUTPUT_CHARS) truncated = true
-            return text.take(MAX_OUTPUT_CHARS)
+            if (text.length > MAX_CAPTURE_CHARS) truncated = true
+            return text.take(MAX_CAPTURE_CHARS)
         }
         private fun virtual(path: String): String {
             require(!path.contains('\\') && !path.contains('\u0000')) { "Invalid path" }
@@ -55,7 +56,7 @@ class KotlinWorkspaceShellRunner(private val pythonExecutor: WorkspacePythonExec
             check()
             val name = virtual(path)
             val (prefix, root) = roots.firstOrNull { name == it.first || name.startsWith(it.first + "/") }
-                ?: error("Path is outside the portable workspace: $path")
+                ?: error("Path is outside the portable workspace: $path. Use paths under /workspace; stdout and stderr are captured separately without /dev/null redirection.")
             return RootfsPathSafety.resolve(root, name.removePrefix(prefix).trimStart('/').ifEmpty { "." })
         }
         private fun mutableFile(path: String): File {
@@ -64,7 +65,7 @@ class KotlinWorkspaceShellRunner(private val pythonExecutor: WorkspacePythonExec
             return f
         }
         private fun read(file: File): ByteArray {
-            require(file.isFile) { "Not a file: ${file.name}" }
+            require(file.isFile) { "Not a file: ${file.name}. Use workspace_list_files to find exact paths; shell wildcards are not expanded." }
             return file.inputStream().use { input ->
                 val out = ByteArrayOutputStream()
                 val buffer = ByteArray(8192)
@@ -93,7 +94,7 @@ class KotlinWorkspaceShellRunner(private val pythonExecutor: WorkspacePythonExec
             val out = StringBuilder()
             val err = StringBuilder()
             fun collect(builder: StringBuilder, text: String) {
-                val n = minOf(text.length, MAX_OUTPUT_CHARS - builder.length)
+                val n = minOf(text.length, MAX_CAPTURE_CHARS - builder.length)
                 builder.append(text, 0, n)
                 if (n < text.length) truncated = true
             }
@@ -120,13 +121,28 @@ class KotlinWorkspaceShellRunner(private val pythonExecutor: WorkspacePythonExec
                         } catch (e: IllegalStateException) {
                             WorkspaceCommandResult(1, "", (e.message ?: "Command failed") + "\n")
                         }
+                        val directPython = plan.size == 1 && pipeline.commands.size == 1 && command.redirects.isEmpty() &&
+                            command.words.first() in setOf("python", "python3")
+                        if (directPython) directPythonResult = result
+                        val recoverStreams = !directPython && result.truncated && result.outputComplete &&
+                            result.stdoutPath != null && result.stderrPath != null
+                        if (!directPython && result.truncated && !recoverStreams && !result.timedOut && !result.terminationPending) {
+                            truncated = true
+                            error("Command output is incomplete. Use workspace_python and write results directly to a workspace file before running another command.")
+                        }
+                        fun stream(text: String, path: String?): String {
+                            if (!recoverStreams || path == null) return text
+                            val saved = file(path)
+                            require(saved.length() <= MAX_CAPTURE_CHARS) { "Saved command output exceeds the pipeline limit; write results directly to a file with workspace_python." }
+                            return saved.readText()
+                        }
                         code = result.exitCode
-                        truncated = truncated || result.truncated
+                        truncated = truncated || (result.truncated && !recoverStreams)
                         timedOut = timedOut || result.timedOut
                         pending = pending || result.terminationPending
                         if (!timedOut && !pending) check()
-                        collect(err, result.stderr)
-                        var text = bounded(result.stdout)
+                        collect(err, stream(result.stderr, result.stderrPath))
+                        var text = bounded(stream(result.stdout, result.stdoutPath))
                         outputs.lastOrNull()?.let { (op, target) ->
                             if (result.stdout.isNotEmpty()) write(target, text.toByteArray(), op == ">>")
                         }
@@ -148,7 +164,29 @@ class KotlinWorkspaceShellRunner(private val pythonExecutor: WorkspacePythonExec
             } catch (e: java.io.IOException) {
                 code = 1; collect(err, (e.message ?: "File operation failed") + "\n")
             }
-            return WorkspaceCommandResult(code, out.toString(), err.toString(), timedOut, truncated, pending)
+            directPythonResult?.let {
+                if (out.length <= MAX_OUTPUT_CHARS && err.length <= MAX_OUTPUT_CHARS) {
+                    return it.copy(stdout = out.toString(), stderr = err.toString())
+                }
+            }
+            val fullOut = out.toString()
+            val fullErr = err.toString()
+            var stdoutPath: String? = null
+            var stderrPath: String? = null
+            if (fullOut.length > MAX_OUTPUT_CHARS || fullErr.length > MAX_OUTPUT_CHARS) {
+                val parent = file("/workspace/.tmp")
+                Files.createDirectories(parent.toPath())
+                val directory = Files.createTempDirectory(parent.toPath(), "shell-").toFile()
+                File(directory, "stdout.txt").writeText(fullOut)
+                File(directory, "stderr.txt").writeText(fullErr)
+                stdoutPath = "/workspace/.tmp/${directory.name}/stdout.txt"
+                stderrPath = "/workspace/.tmp/${directory.name}/stderr.txt"
+            }
+            return WorkspaceCommandResult(
+                code, fullOut.take(MAX_OUTPUT_CHARS), fullErr.take(MAX_OUTPUT_CHARS), timedOut,
+                truncated || stdoutPath != null, pending,
+                stdoutPath = stdoutPath, stderrPath = stderrPath, outputComplete = !truncated,
+            )
         }
 
         private fun execute(words: List<String>, input: ByteArray?): WorkspaceCommandResult {
@@ -176,9 +214,9 @@ class KotlinWorkspaceShellRunner(private val pythonExecutor: WorkspacePythonExec
                 val builder = StringBuilder()
                 for (line in lines) {
                     check()
-                    if (builder.length + line.length + 1 > MAX_OUTPUT_CHARS) {
+                    if (builder.length + line.length + 1 > MAX_CAPTURE_CHARS) {
                         truncated = true
-                        builder.append((line + "\n").take(MAX_OUTPUT_CHARS - builder.length))
+                        builder.append((line + "\n").take(MAX_CAPTURE_CHARS - builder.length))
                         break
                     }
                     builder.append(line).append('\n')
@@ -269,7 +307,7 @@ class KotlinWorkspaceShellRunner(private val pythonExecutor: WorkspacePythonExec
                     }
                     visit(start); joined(result)
                 }
-                else -> return WorkspaceCommandResult(127, "", "$name: command not found\n")
+                else -> return WorkspaceCommandResult(127, "", "$name: command not found. Use workspace_capabilities for supported commands, or workspace_python for scripts.\n")
             }
             return WorkspaceCommandResult(code, bounded(output), "", truncated = truncated)
         }
@@ -307,17 +345,21 @@ class KotlinWorkspaceShellRunner(private val pythonExecutor: WorkspacePythonExec
                 check(); val c = source[i++]
                 if (quote == '\'') { if (c == '\'') quote = null else word.append(c); continue }
                 if (c == '\\') { require(i < source.length) { "Incomplete escape" }; active = true; word.append(source[i++]); continue }
-                require(c != '`' && !(c == '$' && source.getOrNull(i) == '(')) { "Command substitution is unsupported" }
+                require(c != '`' && !(c == '$' && source.getOrNull(i) == '(')) { "Command substitution is unsupported. Use workspace_python for calculations or scripts." }
                 if (c == '"') { quote = if (quote == '"') null else '"'; active = true; continue }
                 if (quote == null && c == '\'') { quote = c; active = true; continue }
                 if (c == '$') {
                     val start = i; while (i < source.length && (source[i].isLetterOrDigit() || source[i] == '_')) i++
                     val variable = source.substring(start, i)
-                    word.append(when (variable) { "HOME" -> "/root"; "TMPDIR", "TMP" -> "/tmp"; "PWD" -> cwd; else -> error("Unsupported variable: $variable") }); active = true; continue
+                    word.append(when (variable) { "HOME" -> "/root"; "TMPDIR", "TMP" -> "/tmp"; "PWD" -> cwd; else -> error("Unsupported variable: $variable. Shell loops and user variables are unsupported; use workspace_python with multiline code.") }); active = true; continue
                 }
                 if (quote != null) { word.append(c); active = true; continue }
                 if (c.isWhitespace()) { flush(); if (c == '\n' && tokens.lastOrNull()?.operator == false) tokens += Token(";", true); continue }
                 if (c in "|><&;") {
+                    require(!(c == '>' && source.getOrNull(i - 2) == '2' && source.getOrNull(i - 3)?.isWhitespace() != false)) {
+                        "stderr redirection (2>) is unsupported. Read the returned stderr field; stdout and stderr are captured separately."
+                    }
+                    require(c != '<' || source.getOrNull(i) != '<') { "Heredoc is unsupported. Pass multiline code to workspace_python, or write a script with workspace_write_file." }
                     flush(); var op = c.toString()
                     if ((c == '>' || c == '&') && source.getOrNull(i) == c) { op += c; i++ }
                     require(op != "&") { "Background execution is unsupported" }
@@ -347,5 +389,9 @@ class KotlinWorkspaceShellRunner(private val pythonExecutor: WorkspacePythonExec
             require(plans.isNotEmpty()) { "Command required" }; return plans
         }
     }
-    private companion object { const val MAX_BYTES = 512 * 1024; const val MAX_ENTRIES = 10000 }
+    private companion object {
+        const val MAX_BYTES = 512 * 1024
+        const val MAX_ENTRIES = 10000
+        const val MAX_CAPTURE_CHARS = 8 * 1024 * 1024
+    }
 }

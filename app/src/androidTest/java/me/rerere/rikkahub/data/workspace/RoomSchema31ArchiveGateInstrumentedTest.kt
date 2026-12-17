@@ -88,6 +88,7 @@ class RoomSchema31ArchiveGateInstrumentedTest {
             // The legacy restore path migrates the staged copy to the current schema, which is
             // schema 31 now: the migration list has to carry Migration_30_31.
             createDatabaseAt30(databaseName)
+            migrateTo31(databaseName)
             writeLegacyArchive(context, databaseName, staging, archive)
             verifyBackup(archive)
         } finally {
@@ -220,7 +221,7 @@ class RoomSchema31ArchiveGateInstrumentedTest {
             ZipOutputStream(archive.outputStream()).use { zip ->
                 listOf(
                     "manifest.json" to JsonInstant.encodeToString(manifest).toByteArray(),
-                    "settings.json" to JsonInstant.encodeToString(Settings()).toByteArray(),
+                    "settings.json" to JsonInstant.encodeToString(Settings(assistants = emptyList())).toByteArray(),
                     "database/rikka_hub.db" to sourceBytes,
                 ).forEach { (path, bytes) ->
                     zip.putNextEntry(ZipEntry(path))
@@ -279,26 +280,14 @@ class RoomSchema31ArchiveGateInstrumentedTest {
         staging: File,
         archive: File,
     ) {
-        val source = context.getDatabasePath(databaseName)
         val main = File(staging, "rikka_hub")
-        source.copyTo(main, overwrite = true)
-        val wal = File(source.parentFile, "$databaseName-wal").takeIf { it.isFile }
-        val shm = File(source.parentFile, "$databaseName-shm").takeIf { it.isFile }
-        val stagedWal = wal?.let { File(staging, "rikka_hub-wal").also { target -> it.copyTo(target, overwrite = true) } }
-        val stagedShm = shm?.let { File(staging, "rikka_hub-shm").also { target -> it.copyTo(target, overwrite = true) } }
-
-        ZipOutputStream(archive.outputStream()).use { zip ->
-            val entries = buildList {
-                add("rikka_hub.db" to main)
-                stagedWal?.let { add("rikka_hub-wal" to it) }
-                stagedShm?.let { add("rikka_hub-shm" to it) }
-            }
-            entries.forEach { (name, file) ->
-                zip.putNextEntry(ZipEntry(name))
-                file.inputStream().use { it.copyTo(zip) }
-                zip.closeEntry()
-            }
+        context.getDatabasePath(databaseName).copyTo(main, overwrite = true)
+        val version = openRequeryDatabase(context, main).use { database ->
+            database.execSQL(requireNotNull(roomSchema31ExpectedSnapshotForTest().sqliteMasterSql["message_fts"])
+                .replace("CREATE VIRTUAL TABLE", "CREATE VIRTUAL TABLE IF NOT EXISTS", ignoreCase = true))
+            database.version
         }
+        writePortableDatabaseArchiveForTest(archive, main, version)
     }
 
     private fun verifyBackup(archive: File) {

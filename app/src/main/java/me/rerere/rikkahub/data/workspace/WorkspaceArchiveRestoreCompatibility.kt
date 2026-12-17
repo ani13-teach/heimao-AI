@@ -85,7 +85,7 @@ internal fun requireRestorableWorkspaceArchive(file: File, json: Json, maxManife
     require(!WorkspaceArchiveEncryption.inspect(file).isEncrypted) { "Encrypted legacy workspace archives are not supported" }
     ZipInputStream(file.inputStream().buffered()).use { zip ->
         val first = zip.nextEntry ?: error("Workspace archive is empty")
-        require(!first.isDirectory && first.name == "manifest.json") { "Workspace manifest must be the first ZIP entry" }
+        requireFullWorkspaceManifestEntry(first)
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         while (true) {

@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai
 
 import java.io.IOException
+import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import me.rerere.ai.provider.GenerationAttemptBudget
 import me.rerere.ai.provider.Model
@@ -55,6 +56,14 @@ internal fun markChatRouteResponse(
     updated.lastOrNull()?.role == me.rerere.ai.core.MessageRole.ASSISTANT) {
     updated.dropLast(1) + updated.last().copy(modelId = actual.id, chatRoutePrimaryModelId = primary.id)
 } else updated
+
+/** Local identity shared by log grouping and API key selection. */
+internal fun conversationSessionId(assistantId: String, conversationId: String): String {
+    val identity = "heimao:prompt-cache:v1:" +
+        "${assistantId.length}:$assistantId${conversationId.length}:$conversationId"
+    val digest = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
+    return "hm-" + digest.take(16).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
 
 /** The key is fixed only while chat failover is enabled; raw keys never enter route state. */
 internal fun ProviderSetting.forChatSession(session: String): ProviderSetting = when (this) {

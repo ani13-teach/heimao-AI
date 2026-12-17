@@ -20,18 +20,28 @@ import me.rerere.ai.ui.codemodeExecution
 import me.rerere.ai.ui.interruptCodemode
 import me.rerere.ai.ui.withCodemodeExecution
 import me.rerere.rikkahub.data.ai.tools.WorkspaceAptToolCall
+import me.rerere.rikkahub.data.ai.tools.normalizeWorkspaceToolArguments
 
 internal suspend fun invokeToolRaw(
     tool: Tool,
     arguments: JsonElement,
     callId: String,
 ): List<UIMessagePart> = withContext(WorkspaceAptToolCall(callId)) {
-    tool.execute(arguments)
+    tool.execute(normalizeWorkspaceToolArguments(tool.name, arguments))
 }
 
-/** A failed durable checkpoint must abort the generation, rather than become tool output. */
+/** Persistence and publication failures abort generation, rather than become tool output. */
 internal class ToolCheckpointException(cause: Throwable) :
-    IllegalStateException("Failed to persist tool checkpoint", cause)
+    IllegalStateException("Failed to update tool checkpoint", cause)
+
+internal suspend fun withToolCheckpoint(update: suspend () -> Unit) {
+    try {
+        update()
+    } catch (error: Throwable) {
+        if (error is CancellationException || error is ToolCheckpointException) throw error
+        throw ToolCheckpointException(error)
+    }
+}
 
 internal const val MAX_PARALLEL_TOOL_CALLS = 4
 

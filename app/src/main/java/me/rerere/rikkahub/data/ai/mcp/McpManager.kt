@@ -17,6 +17,7 @@ import io.modelcontextprotocol.kotlin.sdk.client.Client
 import io.modelcontextprotocol.kotlin.sdk.types.ImageContent
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -26,6 +27,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.codemode.CodemodeNestedCall
+import me.rerere.rikkahub.data.ai.codemode.codemodeMcpText
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
@@ -33,6 +36,9 @@ import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
 import me.rerere.rikkahub.data.log.ChatLogStore
+import me.rerere.rikkahub.data.log.ToolCallInput
+import me.rerere.rikkahub.data.log.ToolCallInputContext
+import me.rerere.rikkahub.data.log.ToolFailureStage
 import me.rerere.rikkahub.utils.JsonInstant
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -163,6 +169,11 @@ class McpManager(
 
     suspend fun callTool(serverId: Uuid, toolName: String, args: JsonObject): List<UIMessagePart> {
         val normalizedArgs = normalizeMcpToolArgs(toolName, args)
+        val inputContext = currentCoroutineContext()[ToolCallInputContext]
+        val input = (inputContext?.input ?: ToolCallInput(rawInput = args.toString())).copy(
+            executedInput = normalizedArgs.toString(), serverId = serverId.toString(),
+        )
+        inputContext?.input = input
         val result = try {
             val config = settingsStore.settingsFlow.value.mcpServers.find { it.id == serverId }
             if (config?.commonOptions?.keyPool != null) keyPool.callTool(serverId, toolName, normalizedArgs)
@@ -171,8 +182,24 @@ class McpManager(
             throw e
         } catch (e: McpClientUnavailableException) {
             // 这里把异常吞成了文本返回，工具执行层看不到，所以单独记一笔。
-            chatLogStore.recordToolFailure(toolName = toolName, error = e)
+            chatLogStore.recordToolFailure(
+                toolName = toolName, error = e, input = input.copy(stage = ToolFailureStage.MCP_CONNECTION),
+            )
+            if (currentCoroutineContext()[CodemodeNestedCall] != null) throw e
             return listOf(UIMessagePart.Text("Failed to execute MCP tool: ${e.message ?: e.javaClass.name}"))
+        } catch (e: Exception) {
+            if (inputContext == null) chatLogStore.recordToolFailure(toolName, e, input)
+            throw e
+        }
+        if (result.isError == true) {
+            chatLogStore.recordToolFailure(
+                toolName = toolName,
+                error = IllegalStateException("MCP 工具返回错误（isError=true）"),
+                input = input.copy(stage = ToolFailureStage.MCP_RESULT),
+            )
+        }
+        if (currentCoroutineContext()[CodemodeNestedCall] != null) {
+            codemodeMcpText(result, toolName)?.let { return it }
         }
         return result.content.map { content ->
             when (content) {

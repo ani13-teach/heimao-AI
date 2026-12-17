@@ -10,9 +10,7 @@ import me.rerere.ai.provider.ClaudeMemoryCacheBlock
 import me.rerere.ai.provider.LogicalPrompt
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.provider.PromptCacheKeyMode
 import me.rerere.ai.provider.CustomBody
-import me.rerere.ai.provider.conversationPromptCacheKey
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.util.KeyRoulette
@@ -36,6 +34,7 @@ class PromptCacheRequestTest {
         params: TextGenerationParams,
         messages: List<UIMessage>,
         provider: ProviderSetting.OpenAI = ProviderSetting.OpenAI(baseUrl = "https://api.openai.com/v1"),
+        stream: Boolean = false,
     ): JsonObject {
         val method = ChatCompletionsAPI::class.java.getDeclaredMethod(
             "buildChatCompletionRequest",
@@ -50,36 +49,32 @@ class PromptCacheRequestTest {
             messages,
             params,
             provider,
-            false,
+            stream,
         ) as JsonObject
     }
-
     @Test
-    fun `both adapters honor default enabled automatic disabled model and custom cache key policies`() {
+    fun `both adapters omit automatic cache keys and preserve custom bodies`() {
         val messages = listOf(UIMessage.user("hello"))
-        val key = conversationPromptCacheKey("assistant", "conversation")
-        val params = TextGenerationParams(model = Model(modelId = "gpt-test"), promptCacheKey = key)
-        val proxy = ProviderSetting.OpenAI(baseUrl = "https://relay.example/v1")
-        fun bodies(provider: ProviderSetting.OpenAI, p: TextGenerationParams) = listOf(
-            buildChatRequest(p, messages, provider), responses.buildRequestBody(provider, messages, p, false),
-            responses.buildRequestBody(provider, messages, p, true),
-        )
-        bodies(ProviderSetting.OpenAI(), params).forEach { assertEquals(key, it["prompt_cache_key"]?.jsonPrimitive?.content) }
-        bodies(proxy, params).forEach { assertEquals(key, it["prompt_cache_key"]?.jsonPrimitive?.content) }
-        bodies(proxy.copy(promptCacheKeyMode = PromptCacheKeyMode.AUTO), params).forEach {
-            assertFalse(it.containsKey("prompt_cache_key"))
-        }
-        bodies(ProviderSetting.OpenAI(promptCacheKeyMode = PromptCacheKeyMode.AUTO), params).forEach {
-            assertEquals(key, it["prompt_cache_key"]?.jsonPrimitive?.content)
-        }
-        bodies(proxy.copy(promptCacheKeyMode = PromptCacheKeyMode.DISABLED), params).forEach {
-            assertFalse(it.containsKey("prompt_cache_key"))
-        }
-        bodies(ProviderSetting.OpenAI(), params.copy(model = params.model.copy(promptCacheKeyEnabled = false))).forEach {
-            assertFalse(it.containsKey("prompt_cache_key"))
-        }
-        bodies(ProviderSetting.OpenAI(), params.copy(customBody = listOf(CustomBody("prompt_cache_key", JsonPrimitive("manual"))))).forEach {
-            assertEquals("manual", it["prompt_cache_key"]?.jsonPrimitive?.content)
+        val params = TextGenerationParams(model = Model(modelId = "gpt-test"))
+        for (provider in listOf(ProviderSetting.OpenAI(), ProviderSetting.OpenAI(baseUrl = "https://relay.example/v1"))) {
+            for (stream in listOf(false, true)) {
+                fun bodies(p: TextGenerationParams) = listOf(
+                    buildChatRequest(p, messages, provider, stream),
+                    responses.buildRequestBody(provider, messages, p, stream),
+                )
+                bodies(params).forEach {
+                    assertFalse(it.containsKey("prompt_cache_key"))
+                    assertFalse(it.containsKey("promptCacheKey"))
+                    assertEquals("gpt-test", it["model"]?.jsonPrimitive?.content)
+                }
+                for (name in listOf("prompt_cache_key", "promptCacheKey", "custom_option")) {
+                    for (value in listOf(JsonPrimitive("manual"), JsonPrimitive(""), kotlinx.serialization.json.JsonNull)) {
+                        bodies(params.copy(customBody = listOf(CustomBody(name, value)))).forEach {
+                            assertEquals(value, it[name])
+                        }
+                    }
+                }
+            }
         }
     }
 

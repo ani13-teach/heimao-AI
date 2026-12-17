@@ -17,7 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
@@ -45,10 +44,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
-import me.rerere.rikkahub.data.model.MemoryMode
-import me.rerere.rikkahub.data.model.confidenceSummary
-import me.rerere.rikkahub.data.model.memoryMode
-import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.RikkaConfirmDialog
@@ -66,8 +61,6 @@ fun AssistantMemoryPage(id: String) {
         }
     )
     val assistant by vm.assistant.collectAsStateWithLifecycle()
-    val settings by vm.settings.collectAsStateWithLifecycle()
-    val effectiveModel = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
     val memories by vm.memories.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
@@ -91,7 +84,6 @@ fun AssistantMemoryPage(id: String) {
             innerPadding = innerPadding,
             assistant = assistant,
             memories = memories,
-            layeredMemoryModelError = !assistant.memoryMode.supportsModel(effectiveModel),
             onUpdateAssistant = { vm.update(it) },
             onDeleteMemory = { vm.deleteMemory(it) },
             onAddMemory = { vm.addMemory(it) },
@@ -105,7 +97,6 @@ private fun AssistantMemoryContent(
     innerPadding: PaddingValues,
     assistant: Assistant,
     memories: List<AssistantMemory>,
-    layeredMemoryModelError: Boolean,
     onUpdateAssistant: (Assistant) -> Unit,
     onAddMemory: (AssistantMemory) -> Unit,
     onUpdateMemory: (AssistantMemory) -> Unit,
@@ -190,39 +181,6 @@ private fun AssistantMemoryContent(
                                 )
                             )
                         }
-                    )
-                }
-            )
-            item(
-                headlineContent = { Text(stringResource(R.string.assistant_page_layered_memory)) },
-                supportingContent = {
-                    Text(
-                        text = stringResource(
-                            if (layeredMemoryModelError) {
-                                R.string.assistant_page_layered_memory_tool_required
-                            } else {
-                                R.string.assistant_page_layered_memory_desc
-                            }
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (layeredMemoryModelError) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                },
-                trailingContent = {
-                    Switch(
-                        checked = assistant.useLayeredMemory,
-                        onCheckedChange = {
-                            onUpdateAssistant(
-                                assistant.copy(
-                                    useLayeredMemory = it
-                                )
-                            )
-                        },
-                        enabled = assistant.enableMemory
                     )
                 }
             )
@@ -319,7 +277,6 @@ private fun AssistantMemoryContent(
             key(memory.id) {
                 MemoryItem(
                     memory = memory,
-                    showLayeredDetails = assistant.memoryMode == MemoryMode.LAYERED,
                     onEditMemory = {
                         memoryDialogState.open(it)
                     },
@@ -354,7 +311,6 @@ private fun AssistantMemoryContent(
 @Composable
 private fun MemoryItem(
     memory: AssistantMemory,
-    showLayeredDetails: Boolean,
     onEditMemory: (AssistantMemory) -> Unit,
     onDeleteMemory: (AssistantMemory) -> Unit
 ) {
@@ -374,11 +330,7 @@ private fun MemoryItem(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = if (showLayeredDetails && memory.title.isNotBlank()) {
-                        "${memory.title}  #${memory.id}"
-                    } else {
-                        "#${memory.id}"
-                    },
+                    text = "#${memory.id}",
                     style = MaterialTheme.typography.titleMediumEmphasized,
                 )
                 Text(
@@ -388,23 +340,6 @@ private fun MemoryItem(
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                if (showLayeredDetails) {
-                    val meta = listOf(
-                        memory.category,
-                        memory.updated,
-                        memory.confidenceSummary(),
-                        memory.product,
-                    ).filter { it.isNotBlank() }.joinToString(" · ")
-                    if (meta.isNotBlank()) {
-                        Text(
-                            text = meta,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
             }
             IconButton(
                 onClick = { onEditMemory(memory) }

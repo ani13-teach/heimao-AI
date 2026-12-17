@@ -77,7 +77,7 @@ class AssistantWorkspaceBindingCoordinator(
             var duplicate = false
             settingsStore.transformLatest { settings ->
                 duplicate = settings.assistants.any { it.id == assistant.id }
-                if (duplicate) settings else settings.copy(assistants = settings.assistants + assistant)
+                if (duplicate) settings else settings.copy(assistants = listOf(assistant) + settings.assistants)
             }
             if (duplicate) {
                 AssistantWorkspaceBindingResult.Conflict(

@@ -74,9 +74,6 @@
   <string name="assistant_page_memory">Memory</string>
   <string name="assistant_page_memory_count">Memory: %d</string>
   <string name="assistant_page_memory_desc">When memory is enabled, the model will try to actively record your information during conversations and use it in subsequent conversations. This feature requires the model to support tool calls to work properly. Turning memory off or changing its scope does not remove memory content already in chat history.</string>
-  <string name="assistant_page_layered_memory">Layered Memory</string>
-  <string name="assistant_page_layered_memory_desc">Read memory on demand via memory_read without adding memory content to each request. Requires Memory and a model with tool calls enabled.</string>
-  <string name="assistant_page_layered_memory_tool_required">The current model cannot use layered memory. Choose a model that supports tool calls, or turn off Layered Memory.</string>
   <string name="assistant_page_message_template">Message Content Template</string>
   <string name="assistant_page_message_template_desc">Controls the content format of chat messages before being sent to the LLM, usually no need to modify</string>
   <string name="assistant_page_message_template_missing_message">Template does not contain {{ message }}, user messages will not be sent</string>
@@ -104,6 +101,9 @@
   <string name="assistant_page_system_prompt">System Prompt</string>
   <string name="assistant_page_tab_basic">Basic Settings</string>
   <string name="assistant_page_tab_extensions">Extensions</string>
+  <string name="assistant_page_chat_images_title">Chat images</string>
+  <string name="assistant_page_chat_images_desc">Allow image generation and editing in chat</string>
+  <string name="assistant_page_chat_images_disabled">Chat images are disabled for this assistant</string>
   <string name="assistant_page_tab_local_tools">Local Tools</string>
   <string name="assistant_page_tab_mcp">MCP</string>
   <string name="assistant_page_tab_memory">Memory</string>
@@ -777,6 +777,13 @@
   <string name="setting_page_chat_storage_desc">%1$d files, %2$.2f MB</string>
   <string name="setting_page_chat_log">Runtime Log</string>
   <string name="setting_page_chat_log_desc">Reasoning diagnostics, cache hit rate, tool failures, crashes</string>
+  <string name="setting_page_sort">Sort</string>
+  <string name="setting_page_sort_done">Done</string>
+  <string name="setting_page_restore_order">Restore default order</string>
+  <string name="setting_page_saving_order">Saving…</string>
+  <string name="setting_page_drag_item">Drag to reorder %1$s</string>
+  <string name="setting_page_move_up">Move up</string>
+  <string name="setting_page_move_down">Move down</string>
   <string name="setting_page_code_display_settings">Code Display</string>
   <string name="setting_page_color_mode">Color Mode</string>
   <string name="setting_page_color_mode_dark">Dark</string>
@@ -793,7 +800,7 @@
   <string name="setting_page_display_setting">Display Settings</string>
   <string name="setting_page_display_setting_desc">Manage display settings</string>
   <string name="setting_page_preferences">Preferences</string>
-  <string name="setting_page_preferences_desc">Theme, notifications, UI and general settings</string>
+  <string name="setting_page_preferences_desc">Theme, notifications and UI settings</string>
   <string name="setting_page_preferences_theme">Theme</string>
   <string name="setting_page_preferences_theme_desc">Dynamic color, theme, AMOLED dark mode</string>
   <string name="setting_page_preferences_notification">Notifications</string>
@@ -851,6 +858,8 @@
   <string name="setting_provider_page_add_provider">Add Provider</string>
   <string name="setting_provider_page_add_provider_override">Add Provider Override</string>
   <string name="setting_provider_page_advanced_settings">Advanced Settings</string>
+  <string name="setting_provider_page_openai_prompt_cache_key">Prompt cache key</string>
+  <string name="setting_provider_page_openai_session_affinity">Session affinity headers</string>
   <string name="setting_provider_page_api_base_url">API Base Url</string>
   <string name="setting_provider_page_api_key">API Key</string>
   <string name="setting_provider_page_api_path">API Path</string>
@@ -910,11 +919,11 @@
   <string name="setting_provider_page_response_api">Response API</string>
   <string name="setting_provider_page_response_api_warning">Response API is OpenAI\'s next-generation API. Most providers do not support it. If you don\'t know what this is, don\'t enable it.</string>
   <string name="setting_provider_page_save">Save</string>
+  <string name="reorder_save_failed">Failed to save order. Please try again.</string>
   <string name="setting_provider_page_save_success">Save successful</string>
   <string name="setting_provider_page_scan_error">Error: %s</string>
   <string name="setting_provider_page_scan_qr_code">Scan QR Code</string>
   <string name="setting_provider_page_search_providers">Search providers</string>
-  <string name="setting_provider_page_recommend">Recommended providers</string>
   <string name="setting_provider_page_select_all">Select All (%1$d)</string>
   <string name="setting_provider_page_select_from_gallery">Select from Gallery</string>
   <string name="setting_provider_page_service_account_email">Service Account Email</string>
@@ -1076,7 +1085,8 @@
   <string name="workspace_detail_audit_title">Workspace audit</string>
   <string name="workspace_detail_audit_app_side">Application-side record; not tamper-proof</string>
   <string name="workspace_detail_audit_empty">No audit records yet</string>
-  <string name="workspace_detail_storage_title">Storage and governance</string>
+  <string name="workspace_detail_storage_title">Storage</string>
+  <string name="workspace_detail_storage_runtime">Runtime files</string>
   <string name="workspace_detail_storage_files">Files disk usage</string>
   <string name="workspace_detail_storage_linux">Linux disk usage</string>
   <string name="workspace_detail_storage_snapshots">Snapshots disk usage</string>

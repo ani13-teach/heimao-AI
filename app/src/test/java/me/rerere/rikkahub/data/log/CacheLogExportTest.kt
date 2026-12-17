@@ -1,6 +1,6 @@
 package me.rerere.rikkahub.data.log
 
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
 import me.rerere.ai.core.UsageNormalizer
 import me.rerere.ai.provider.*
 import okhttp3.Request
@@ -26,24 +26,26 @@ class CacheLogExportTest {
     )
 
     @Test
-    fun `export roundtrips records counts steps once and excludes unrelated errors`() {
+    fun `export roundtrips errors and requests while counting model steps once`() {
         val record = request()
         val encoded = CacheLogExport.encode(listOf(
             usage(), record, ChatLogEntry.ToolFailure(500, "tool", "Error", "private tool arguments"),
             ChatLogEntry.Crash(600, "main", "Error", "private stack trace"),
         ), "version", 123, now = 3000)
         val decoded = Json.decodeFromString(CacheDiagnosticExport.serializer(), encoded)
-        assertEquals(5, decoded.schemaVersion)
+        assertEquals(7, decoded.schemaVersion)
         assertEquals(3000L, decoded.exportedAt)
         assertEquals(123, decoded.versionCode)
         assertEquals(1, decoded.requestCount)
-        assertEquals(2, decoded.entries.size)
-        assertEquals(1000L, decoded.firstRecordAt)
+        assertEquals(4, decoded.entries.size)
+        assertEquals(500L, decoded.firstRecordAt)
         assertEquals(2000L, decoded.lastRecordAt)
         assertEquals(1, decoded.stepSummaries.single().steps)
-        assertEquals(record, decoded.entries.first())
+        assertEquals(record, decoded.entries[2])
         assertEquals(1, decoded.assessments[CacheReadAssessment.NO_READ])
-        for (secret in listOf("private prompt", "private-key", "private tool arguments", "private stack trace")) assertFalse(encoded.contains(secret))
+        for (secret in listOf("private prompt", "private-key")) assertFalse(encoded.contains(secret))
+        assertTrue(encoded.contains("private tool arguments"))
+        assertTrue(encoded.contains("private stack trace"))
     }
 
     @Test
@@ -130,7 +132,58 @@ class CacheLogExportTest {
         val decoded = Json.decodeFromString(CacheDiagnosticExport.serializer(), CacheLogExport.encode(listOf(entry), "v", 1))
         assertEquals(entry, decoded.entries.single())
         assertEquals(1, decoded.requestCount)
-        assertEquals(5, decoded.schemaVersion)
+        assertEquals(7, decoded.schemaVersion)
+    }
+
+    @Test
+    fun `compact export omits optional empty defaults and preserves diagnostic values`() {
+        val payload = buildJsonObject {
+            put("explicitNull", JsonNull)
+            put("emptyList", JsonArray(emptyList()))
+            put("emptyObject", JsonObject(emptyMap()))
+            put("zero", 0)
+            put("disabled", false)
+        }
+        val base = request()
+        val entry = base.copy(request = base.request.copy(
+            durationMillis = 0,
+            assistantContext = CacheAssistantContext("assistant", "conversation", payload),
+            tools = CacheToolTrace(
+                definitions = emptyList(), history = emptyList(), definitionCount = 0, historyCount = 0,
+                effectiveParameters = payload,
+            ),
+        ))
+        val encoded = CacheLogExport.encode(listOf(entry), "v", 1, now = 3000)
+        val root = Json.parseToJsonElement(encoded).jsonObject
+        val wire = root.getValue("entries").jsonArray.single().jsonObject.getValue("request").jsonObject
+        assertFalse(encoded.contains('\n'))
+        assertEquals(JsonPrimitive(7), root["schemaVersion"])
+        assertEquals(JsonPrimitive(0), wire["durationMillis"])
+        assertEquals(JsonNull, wire["errorType"])
+        assertFalse(wire.containsKey("reasoning"))
+        assertFalse(wire.getValue("usage").jsonObject.containsKey("provider"))
+        val tools = wire.getValue("tools").jsonObject
+        assertFalse(tools.containsKey("responseCalls"))
+        assertFalse(tools.containsKey("requestedParameters"))
+        assertEquals(JsonPrimitive(false), tools["truncated"])
+        assertEquals(JsonPrimitive(0), tools["responseCallCount"])
+        assertEquals(JsonArray(emptyList()), tools["definitions"])
+        assertEquals(payload, tools["effectiveParameters"])
+        assertEquals(payload, wire.getValue("assistantContext").jsonObject["settings"])
+        assertEquals(listOf(entry), Json.decodeFromString(CacheDiagnosticExport.serializer(), encoded).entries)
+    }
+
+    @Test
+    fun `compact and legacy formatted exports decode to identical records`() {
+        val entries = listOf(request(), usage(), ChatLogEntry.ToolFailure(2500, "lookup", "Error", "line 1\nline 2"))
+        val encoded = CacheLogExport.encode(entries, "v", 1, now = 3000)
+        val decoded = Json.decodeFromString(CacheDiagnosticExport.serializer(), encoded)
+        val legacy = Json { prettyPrint = true; encodeDefaults = true }
+            .encodeToString(CacheDiagnosticExport.serializer(), decoded)
+        assertTrue(encoded.length * 2 < legacy.length)
+        assertEquals(decoded, Json.decodeFromString(CacheDiagnosticExport.serializer(), legacy))
+        assertEquals(decoded, Json.decodeFromString(CacheDiagnosticExport.serializer(), encoded))
+        assertEquals(entries, decoded.entries)
     }
 
     @Test

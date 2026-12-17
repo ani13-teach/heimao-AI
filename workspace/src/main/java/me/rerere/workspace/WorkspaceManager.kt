@@ -106,11 +106,39 @@ class WorkspaceManager(
     ): List<WorkspaceFileEntry> =
         fileSystem.list(areaDir(root, area), path)
 
+    fun listFilePage(root: String, path: String, offset: Int, limit: Int): WorkspaceDirectoryPage =
+        fileSystem.listPage(filesDir(root), path, offset, limit)
+
+    fun browserPage(root: String, area: WorkspaceStorageArea, path: String, offset: Int, limit: Int, query: String, sort: WorkspaceFileSort) =
+        fileSystem.listPage(areaDir(root, area), path, offset, limit, query, sort)
+
+    fun browserDirectory(root: String, area: WorkspaceStorageArea, path: String): File =
+        fileSystem.resolve(areaDir(root, area), path)
+
+    fun readDocument(root: String, path: String) = fileSystem.readDocument(filesDir(root), path)
+
+    fun saveDocument(root: String, path: String, text: String, expectedRevision: String) =
+        fileSystem.saveDocument(filesDir(root), path, text, expectedRevision)
+
+    fun createDirectory(root: String, path: String) = fileSystem.createDirectory(filesDir(root), path)
+
+    fun readTextPage(root: String, path: String, offset: Long, limit: Int, area: WorkspaceStorageArea = WorkspaceStorageArea.FILES): WorkspaceTextPage =
+        fileSystem.readTextPage(areaDir(root, area), path, offset, limit)
+
     fun readText(
         root: String,
         path: String,
         charset: Charset = StandardCharsets.UTF_8,
     ): String = fileSystem.readText(filesDir(root), path, charset)
+
+    fun <T> withTextReader(root: String, path: String, block: (java.io.Reader) -> T): T {
+        val file = fileSystem.resolve(filesDir(root), path)
+        require(file.isFile) { "Path is not a file: $path" }
+        val decoder = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        return java.io.InputStreamReader(file.inputStream(), decoder).buffered().use(block)
+    }
 
     fun writeText(
         root: String,
@@ -137,8 +165,9 @@ class WorkspaceManager(
         destinationPath: String,
         area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
         source: WorkspaceImportDocument,
+        onProgress: (String) -> Unit = {},
         checkActive: () -> Unit = {},
-    ): WorkspaceFileEntry = fileSystem.importDirectory(areaDir(root, area), destinationPath, source, checkActive)
+    ): WorkspaceFileEntry = fileSystem.importDirectory(areaDir(root, area), destinationPath, source, onProgress, checkActive)
 
     fun fileSize(
         root: String,
@@ -150,6 +179,14 @@ class WorkspaceManager(
         require(file.isFile) { "Path is not a file: $path" }
         return file.length()
     }
+
+    fun exportZip(
+        root: String,
+        paths: List<String>,
+        area: WorkspaceStorageArea,
+        outputStream: OutputStream,
+        checkActive: () -> Unit,
+    ) = exportWorkspaceZip(areaDir(root, area), paths, outputStream, checkActive)
 
     fun exportFile(
         root: String,

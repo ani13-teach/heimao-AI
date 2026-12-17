@@ -74,9 +74,6 @@
   <string name="assistant_page_memory">记忆</string>
   <string name="assistant_page_memory_count">记忆: %d</string>
   <string name="assistant_page_memory_desc">启用后，模型会记录对话中的信息，供后续对话使用，需要模型支持工具调用。关闭记忆或切换记忆范围，不会清除聊天历史中已有的记忆内容。</string>
-  <string name="assistant_page_layered_memory">分层记忆</string>
-  <string name="assistant_page_layered_memory_desc">通过 memory_read 按需读取记忆，不在每次请求中自动添加记忆内容。需开启记忆，并使用支持工具调用的模型。</string>
-  <string name="assistant_page_layered_memory_tool_required">当前模型不支持分层记忆，请选择支持工具调用的模型，或关闭分层记忆。</string>
   <string name="assistant_page_message_template">聊天内容模板</string>
   <string name="assistant_page_message_template_desc">控制聊天消息在发送给LLM之前的内容格式，通常不需要修改</string>
   <string name="assistant_page_message_template_missing_message">模板不包含 {{ message }}，用户消息将不会被发送</string>
@@ -104,6 +101,9 @@
   <string name="assistant_page_system_prompt">系统提示词</string>
   <string name="assistant_page_tab_basic">基础设定</string>
   <string name="assistant_page_tab_extensions">扩展管理</string>
+  <string name="assistant_page_chat_images_title">聊天绘图</string>
+  <string name="assistant_page_chat_images_desc">允许在聊天中生成和修改图片</string>
+  <string name="assistant_page_chat_images_disabled">此助手已关闭聊天绘图</string>
   <string name="assistant_page_tab_local_tools">本地工具</string>
   <string name="assistant_page_tab_mcp">MCP</string>
   <string name="assistant_page_tab_memory">记忆</string>
@@ -767,6 +767,13 @@
   <string name="setting_page_chat_storage_desc">%1$d 个文件，%2$.2f MB</string>
   <string name="setting_page_chat_log">运行日志</string>
   <string name="setting_page_chat_log_desc">思考诊断、缓存命中率、工具调用失败、崩溃</string>
+  <string name="setting_page_sort">排序</string>
+  <string name="setting_page_sort_done">完成</string>
+  <string name="setting_page_restore_order">恢复默认顺序</string>
+  <string name="setting_page_saving_order">保存中…</string>
+  <string name="setting_page_drag_item">拖动调整%1$s的位置</string>
+  <string name="setting_page_move_up">上移</string>
+  <string name="setting_page_move_down">下移</string>
   <string name="setting_page_code_display_settings">代码显示</string>
   <string name="setting_page_color_mode">颜色模式</string>
   <string name="setting_page_color_mode_dark">深色</string>
@@ -828,6 +835,8 @@
   <string name="setting_provider_page_add_provider">添加提供商</string>
   <string name="setting_provider_page_add_provider_override">添加提供商重写</string>
   <string name="setting_provider_page_advanced_settings">高级设置</string>
+  <string name="setting_provider_page_openai_prompt_cache_key">提示词缓存键</string>
+  <string name="setting_provider_page_openai_session_affinity">会话固定路由请求头</string>
   <string name="setting_provider_page_api_base_url">API Base Url</string>
   <string name="setting_provider_page_api_key">API Key</string>
   <string name="setting_provider_page_api_path">API 路径</string>
@@ -887,11 +896,11 @@
   <string name="setting_provider_page_response_api">Response API</string>
   <string name="setting_provider_page_response_api_warning">Response API是OpenAI新一代API，大部分提供商并不支持，如果你不知道这是什么，不要开启</string>
   <string name="setting_provider_page_save">保存</string>
+  <string name="reorder_save_failed">顺序保存失败，请重试</string>
   <string name="setting_provider_page_save_success">保存成功</string>
   <string name="setting_provider_page_scan_error">错误: %s</string>
   <string name="setting_provider_page_scan_qr_code">扫描二维码</string>
   <string name="setting_provider_page_search_providers">搜索提供商</string>
-  <string name="setting_provider_page_recommend">推荐提供商</string>
   <string name="setting_provider_page_select_all">全选（%1$d）</string>
   <string name="setting_provider_page_select_from_gallery">从相册选择</string>
   <string name="setting_provider_page_service_account_email">服务账户邮箱</string>
@@ -995,7 +1004,7 @@
   <string name="setting_theme_page_delete_theme_title">删除主题</string>
   <string name="setting_theme_page_delete_theme_message">确定要删除此主题吗？</string>
   <string name="setting_page_preferences">偏好设置</string>
-  <string name="setting_page_preferences_desc">主题、通知、界面和常规设置</string>
+  <string name="setting_page_preferences_desc">主题、通知、界面设置</string>
   <string name="setting_page_preferences_theme">主题</string>
   <string name="setting_page_preferences_theme_desc">动态配色、主题、AMOLED深色模式</string>
   <string name="setting_page_preferences_notification">通知</string>
@@ -1068,7 +1077,8 @@
   <string name="workspace_detail_audit_title">工作区审计</string>
   <string name="workspace_detail_audit_app_side">应用侧记录；不保证防篡改</string>
   <string name="workspace_detail_audit_empty">暂无审计记录</string>
-  <string name="workspace_detail_storage_title">存储与软治理</string>
+  <string name="workspace_detail_storage_title">存储</string>
+  <string name="workspace_detail_storage_runtime">运行文件占用</string>
   <string name="workspace_detail_storage_files">文件占用</string>
   <string name="workspace_detail_storage_linux">Linux 占用</string>
   <string name="workspace_detail_storage_snapshots">快照占用</string>

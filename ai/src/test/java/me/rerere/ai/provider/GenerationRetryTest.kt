@@ -4,6 +4,7 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
@@ -78,28 +79,73 @@ class GenerationRetryTest {
     }
 
     @Test
-    fun `reports retry waiting and recovery in order`() = runBlocking {
+    fun `clears the waiting notice as soon as interrupted text resumes`() = runBlocking {
         val statuses = mutableListOf<RetryStatus>()
         val provider = ScriptedProvider(
             streamScript = listOf(
-                failing { IOException("boom") },
-                succeeding("ok"),
+                { send ->
+                    send(StreamChunk.TextDelta("text", "partial"))
+                    throw IOException("stream closed")
+                },
+                { send ->
+                    send(StreamChunk.TextStart("text"))
+                    assertTrue(statuses.single() is RetryStatus.Waiting)
+                    send(StreamChunk.TextDelta("text", " and resumed"))
+                    assertSame(RetryStatus.Recovered, statuses.last())
+                    send(StreamChunk.Finish())
+                },
             )
+        )
+
+        val result = provider.generateTextWithModelTransport(
+            providerSetting = ProviderSetting.OpenAI(),
+            messages = prompt,
+            params = streamingParams(),
+            retryPolicy = policy(),
+            resumeOnRetry = true,
+            onRetryStatus = { statuses += it },
+            onUpdateMessages = {
+                if (it.last().toText() == "partial and resumed") {
+                    assertSame(RetryStatus.Recovered, statuses.last())
+                }
+            },
+        )
+
+        assertEquals("partial and resumed", result.last().toText())
+        assertEquals(2, statuses.size)
+        val waiting = statuses[0] as RetryStatus.Waiting
+        assertEquals(2, waiting.nextAttempt)
+        assertEquals(1L, waiting.delayMillis)
+        assertSame(RetryStatus.Recovered, statuses[1])
+    }
+
+    @Test
+    fun `shows a new waiting notice if a resumed stream breaks again`() = runBlocking {
+        val statuses = mutableListOf<RetryStatus>()
+        val provider = ScriptedProvider(
+            streamScript = listOf(
+                failing { IOException("first") },
+                { send ->
+                    send(StreamChunk.TextDelta("text", "resumed"))
+                    throw IOException("interrupted again")
+                },
+                succeeding("complete"),
+            ),
         )
 
         provider.generateTextWithModelTransport(
             providerSetting = ProviderSetting.OpenAI(),
             messages = prompt,
             params = streamingParams(),
-            retryPolicy = RetryPolicy(intervalMillis = 1, maxDurationMillis = 10_000),
+            retryPolicy = policy(),
             onRetryStatus = { statuses += it },
         )
 
-        assertEquals(2, statuses.size)
-        val waiting = statuses[0] as RetryStatus.Waiting
-        assertEquals(2, waiting.nextAttempt)
-        assertEquals(1L, waiting.delayMillis)
+        assertEquals(4, statuses.size)
+        assertEquals(2, (statuses[0] as RetryStatus.Waiting).nextAttempt)
         assertSame(RetryStatus.Recovered, statuses[1])
+        assertEquals(3, (statuses[2] as RetryStatus.Waiting).nextAttempt)
+        assertSame(RetryStatus.Recovered, statuses[3])
     }
 
     @Test
@@ -334,6 +380,61 @@ class GenerationRetryTest {
         assertEquals(2, provider.generateCalls)
         assertEquals(0, provider.streamCalls)
         assertEquals("generated after retry", result.last().toText())
+    }
+
+    @Test
+    fun `long initial output does not exhaust retry time before the first failure`() = runBlocking {
+        val provider = ScriptedProvider(
+            streamScript = listOf(
+                { send ->
+                    send(StreamChunk.TextDelta("text", "draft"))
+                    delay(150)
+                    throw IOException("stream interrupted after a long response")
+                },
+                succeeding(" continued"),
+            ),
+        )
+
+        val result = provider.generateTextWithModelTransport(
+            providerSetting = ProviderSetting.OpenAI(),
+            messages = prompt,
+            params = streamingParams(),
+            retryPolicy = RetryPolicy(intervalMillis = 1, maxDurationMillis = 50, maxAttempts = 2),
+            resumeOnRetry = true,
+        )
+
+        assertEquals(2, provider.streamCalls)
+        assertEquals("draft continued", result.last().toText())
+    }
+
+    @Test
+    fun `later failures do not restart the retry deadline`() = runBlocking {
+        val provider = ScriptedProvider(
+            streamScript = listOf(
+                failing { IOException("first failure") },
+                { send ->
+                    send(StreamChunk.TextDelta("text", "keep this draft"))
+                    delay(150)
+                    throw IOException("second failure")
+                },
+                succeeding("too late"),
+            ),
+        )
+        val updates = mutableListOf<List<UIMessage>>()
+        val error = runCatching {
+            provider.generateTextWithModelTransport(
+                providerSetting = ProviderSetting.OpenAI(),
+                messages = prompt,
+                params = streamingParams(),
+                retryPolicy = RetryPolicy(intervalMillis = 1, maxDurationMillis = 50, maxAttempts = 3),
+                resumeOnRetry = true,
+                onUpdateMessages = { updates += it },
+            )
+        }.exceptionOrNull()
+
+        assertEquals("second failure", error?.message)
+        assertEquals(2, provider.streamCalls)
+        assertEquals("keep this draft", updates.last().last().toText())
     }
 
     private fun policy() = RetryPolicy(intervalMillis = 1, maxDurationMillis = 10_000)

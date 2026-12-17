@@ -26,7 +26,15 @@ internal fun CacheRequestBody(entry: ChatLogEntry.CacheRequest) {
     request.usage?.let { usage ->
         DetailRow("输入", usage.promptTokens.toString())
         DetailRow("缓存读取", if (usage.cacheUsageReported == true && usage.cacheReadReported != false) usage.cacheReadTokens.toString() else "未报告")
-        DetailRow("缓存写入", if (usage.cacheUsageReported == true) usage.cacheWriteTokens.toString() else "未报告")
+        DetailRow("缓存写入", if (usage.cacheWriteReported == true || usage.cacheWriteTokens > 0) usage.cacheWriteTokens.toString() else "未报告")
+    }
+    request.usageObservation?.let { observation ->
+        if (observation.inputDecreaseCount > 0) {
+            DetailRow("输入用量回落", "${observation.inputDecreaseCount} 次")
+            DetailRow("首次 / 末次输入", "${observation.firstInputTokens} / ${observation.lastInputTokens}")
+            DetailRow("最小 / 最大输入", "${observation.minInputTokens} / ${observation.maxInputTokens}")
+            DetailRow("客户端采用输入", request.usage?.promptTokens?.toString() ?: "未报告")
+        }
     }
     request.assistantContext?.let { assistant ->
         DetailRow("助手编号", assistant.assistantId)
@@ -36,6 +44,26 @@ internal fun CacheRequestBody(entry: ChatLogEntry.CacheRequest) {
         DetailRow("工具定义数", tools.definitionCount.toString())
         DetailRow("历史工具调用与结果数", tools.historyCount.toString())
         DetailRow("本次返回工具调用数", tools.responseCallCount.toString())
+        tools.definitions.forEach { definition ->
+            definition.parameterSchema?.let { schema ->
+                DetailRow("工具参数 ${definition.name.orEmpty()}", "${schema.parameterCount} 项 / 必填 ${schema.requiredCount} 项")
+                schema.parameters.forEach { parameter ->
+                    DetailRow(parameter.name, buildString {
+                        append(if (parameter.required) "必填" else "可选")
+                        append(" / ").append(parameter.type ?: "类型未声明")
+                        parameter.allowedValueCount?.let { append(" / 允许值 ").append(it).append(" 项") }
+                        if (!parameter.descriptionPresent) append(" / 无字段说明")
+                    })
+                }
+                if (schema.undefinedRequiredCount > 0) DetailRow("参数定义错误", "${schema.undefinedRequiredCount} 个必填字段没有定义")
+                if (schema.truncated) DetailRow("参数清单", "保留前 128 项")
+            }
+        }
+        tools.responseCalls.forEach { call ->
+            DetailRow("工具调用 ${call.callId.takeLast(12)}", call.name.ifBlank { "工具名缺失" })
+            DetailRow("参数大小 / 接收完成", "${call.inputBytes} 字节 / ${if (call.complete) "是" else "否"}")
+            if (call.wireSequences.isNotEmpty()) DetailRow("对应服务端分段", call.wireSequences.joinToString("、"))
+        }
         if (tools.truncated) DetailRow("工具记录", "部分明细超出保存上限")
     }
     RequestComparisonBody(comparison)
@@ -45,6 +73,15 @@ internal fun CacheRequestBody(entry: ChatLogEntry.CacheRequest) {
         DetailRow("该请求缓存读取 / 写入", "${reference.cacheReadTokens} / ${reference.cacheWriteTokens}")
         RequestComparisonBody(reference.comparison)
     }
+    request.toolWireEvents.forEach { event ->
+        DetailRow("工具分段 ${event.sequence}", "响应 ${event.eventIndex} / 位置 ${event.partIndex}")
+        DetailRow("名称 / 参数", "${if (event.namePresent) "有" else "无"} / ${if (event.argumentsPresent) "有" else "无"} / ${event.argumentBytes} 字节")
+        DetailRow("思考签名", if (event.thoughtSignaturePresent) "有" else "无")
+        event.serviceCallAlias?.let { DetailRow("服务端调用匿名编号", it.takeLast(12)) }
+        event.serviceIndex?.let { DetailRow("服务端调用位置", it.toString()) }
+        event.willContinue?.let { DetailRow("还有后续分段", if (it) "是" else "否") }
+    }
+    if (request.toolWireEventsTruncated) DetailRow("工具分段记录", "共 ${request.toolWireEventCount} 段，保留前 128 段")
     request.usageEvents.forEach { event ->
         val source = when (event.source) {
             "MESSAGE_START" -> "响应开始"
@@ -80,10 +117,6 @@ internal fun CacheRequestBody(entry: ChatLogEntry.CacheRequest) {
     if (policy.cacheControlLimitExceeded == true) DetailRow("断点数量错误", "超过 Claude 的 4 个断点上限")
     DetailRow("实际缓存断点", policy.cacheControlPaths.joinToString("、").ifEmpty { "无" })
     if (policy.cacheControlScanTruncated) DetailRow("断点记录", "超过 64 个，仅列出前 64 个")
-    policy.cacheKeyMode?.let { DetailRow("缓存键策略", it) }
-    DetailRow("缓存键", if (policy.cacheKeySent) "已发送" else "未发送")
-    policy.affinityMode?.let { DetailRow("路由策略", it) }
-    DetailRow("已发送路由头", policy.affinityHeadersSent.joinToString("、").ifEmpty { "无" })
     if (policy.customPromptLayout) DetailRow("提示词布局", "自定义请求体")
 }
 

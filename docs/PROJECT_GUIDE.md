@@ -46,6 +46,8 @@ git remote -v
 
 当前源码包含多供应商聊天、消息分支、附件解析、MCP、网络搜索、记忆、历史参考、永久编号与总结、便携工作区、备份恢复、运行日志及后台生成。
 
+设置首页使用连续列表，默认依次为提供商、助手、默认模型和提示词、常规、偏好设置、颜色模式、搜索服务、扩展管理、MCP、数据备份、聊天记录存储、运行日志。右上角「排序」进入调整模式，拖动手柄可换位置并在边缘自动滚动，也支持无障碍上移、下移。点「完成」后写入 `Settings.settingsItemOrder`，通过 DataStore 保存并随设置备份；取消与系统返回键放弃草稿，「恢复默认顺序」也需点完成后保存。未知和重复项会清理，缺少的设置项按默认顺序追加到末尾。
+
 精简后已无 `speech`、`web` 和 `web-ui` 模块；ASR/TTS、快捷消息、角色卡导入、Lorebook 与旧更新/赞助/关于入口已移除。Android WebView、Mode Injection、普通助手/附件、导出分享继续保留。后来恢复的运行日志不能与早期删除的请求日志入口混为一谈。
 
 自动上下文压缩由 `ContextBlocks.kt` 与 `GenerationHandler.kt` 实现，在普通发送、重新生成和工具续跑请求前检查完整上下文预算。较早且完整结束的历史合并为一份滚动摘要，原聊天记录保留，当前轮和最近一个完整轮保留全文。未达到阈值时，复用完全相同的摘要消息并追加近期历史；达到阈值后，将旧摘要和新增可压缩历史一起生成一份新摘要。全局触发长度与压缩目标在模型设置中配置，默认分别为估算的 100000 和 10000 token；触发长度为 0 时完全跳过自动压缩与旧摘要投影，使用历史原文。摘要块通过来源内容、选中消息路径、会话与助手归属校验，失效块不参与发送。旧摘要仅在来源有效且不覆盖近期保护轮时导入。
@@ -83,7 +85,7 @@ ChatPage / ChatVM
 
 核心概念：Assistant 是助手配置；Conversation 是持久会话；MessageNode 持有可切换的备选消息；UIMessage 是含文本、图片、reasoning、tool 等 part 的消息。修改可见分支时，不能误把所有备选消息当作当前模型上下文。
 
-聊天生图通过 `generate_image`、`edit_image` 和 `list_chat_images` 工具接入。`ChatImageTools.kt` 从当前选中原件解析图片编号与历史要求，`ChatImageExecution.kt` 在发送请求前及每张成图保存后同步提交任务状态，`ImageGenerationService.kt` 与独立生图页共用 OpenAI 兼容图片接口。任务要求、参考编号和状态存入工具 metadata，成图作为托管附件保存在工具输出中，随聊天导出与备份，无新增数据库表。文字模型接收图片编号，看图模型可接收成图；上下文摘要不影响工具从原件查找图片。生图模型及参考图能力在模型配置页设置。图片请求关闭连接失败自动重发，同一用户轮内相同请求复用任务记录；手动重试建立新工具调用并保留原要求。尺寸可省略，依次取 `previous_image_id` 的已存尺寸、第一张参考图的已存生成尺寸、`auto`；显式 `auto` 覆盖继承。参数定义限定标准像素格式，执行前兼容乘号、大写 X 与分隔符两侧空格。参数错误返回 `status=invalid_arguments`、`request_submitted=false`、字段及原值，模型可在同一用户轮内纠正后再调用一次；实际生图失败、取消和中断仍需用户明确要求重试。
+聊天生图通过 `generate_image`、`edit_image` 和 `list_chat_images` 工具接入。每个助手在“本地工具 → 聊天绘图”中独立开关，`Assistant.enableChatImages` 默认开启并随助手设置保存；关闭后不注册这三项工具，也不注入其系统说明，旧任务手动重试同样检查开关。独立生图页沿用全局模型设置。`generate_image` 仅接收必填 `prompt` 和可选 `size`、`count`，始终从文字创建图片；旧调用多带的图片编号或保留构图字段会被忽略，不查询参考图。`edit_image` 接收参考图编号，省略时使用当前分支最近的图片；保留人物或构图也使用该工具。按相同文字重画时，先用 `list_chat_images` 取得原提示词和尺寸，再显式传给 `generate_image`。`ChatImageTools.kt` 从当前选中原件解析图片编号与历史要求，`ChatImageExecution.kt` 在发送请求前及每张成图保存后同步提交任务状态，`ImageGenerationService.kt` 与独立生图页共用 OpenAI 兼容图片接口。任务要求、参考编号和状态存入工具 metadata，成图作为托管附件保存在工具输出中，随聊天导出与备份，无新增数据库表。文字模型接收图片编号，看图模型可接收成图；上下文摘要不影响工具从原件查找图片。生图模型及参考图能力在模型配置页设置。图片请求关闭连接失败自动重发，同一用户轮内相同请求复用任务记录；手动重试建立新工具调用并保留原要求。文生图省略尺寸时使用 `auto`；图生图省略尺寸时依次取 `previous_image_id` 的已存尺寸、第一张参考图的已存生成尺寸、`auto`，显式 `auto` 覆盖继承。参数定义限定标准像素格式，执行前兼容乘号、大写 X 与分隔符两侧空格。参数错误返回 `status=invalid_arguments`、`request_submitted=false`、字段及原值，并接入工具校验反馈；程序按已保存的失败工具组限制同一真实用户轮内最多纠正一次，再次失败后关闭工具调用并说明未完成部分。实际生图失败、取消和中断仍需用户明确要求重试。
 
 ### 搜索结果
 
@@ -91,7 +93,30 @@ ChatPage / ChatVM
 
 整理仅作用于模型请求副本，工具原始返回仍随会话保存，供界面、导出和备份使用，不依赖工作区，不修改数据库结构。历史摘要仍按模型配置生效。
 
-回归测试：app `data/ai/tools/WebSearchContentTest.kt` 和 `data/ai/WebSearchPromptIntegrationTest.kt`。
+搜索和网页读取详情仅在返回内容包含对象形式的结果列表时使用专用预览；字符串、空值、错误或格式不匹配的结果使用通用详情，保留原始输出。
+
+回归测试：app `data/ai/tools/WebSearchContentTest.kt`、`data/ai/WebSearchPromptIntegrationTest.kt` 和 `ui/components/message/tools/WebToolPreviewTest.kt`。
+
+### 工具调用校验与恢复
+
+工具审批与执行前检查名称、JSON 对象、必填字段、类型及工具声明的参数约束。无效调用不执行，原始调用和失败原因随会话保存；模型请求副本同时移除该调用及结果，并在原工具组之后生成普通文本校验反馈。反馈附上已知工具名、遮盖凭据后的原参数及参数定义，未知工具名只反馈可用工具列表；要求逐条修正。同组正常调用和结果保留，不重复执行。反馈不写入系统提示或工具定义，位置和内容在后续请求中保持稳定；正常请求内容保持不变。Gemini 工具定义保留枚举允许值，与本地检查保持一致。
+
+被校验拦截的调用在聊天步骤标题中标为“未执行”，展开后显示原因，详情使用通用预览。搜索关闭时，内置 `search_web` / `scrape_web` 不加入工具列表，普通调用和 Codemode 均按当前列表拒绝不可用工具。
+
+每个真实用户轮最多提供 3 轮模型纠错，同一组并行失败只占一次记录；同一工具、参数和错误连续出现两组时提前结束纠错，比较时忽略 JSON 对象键顺序。次数由保存的失败工具记录恢复，审批续跑或重新进入会话不会重置。达到上限后，追加一次关闭工具调用的正文请求，保留已有结果，说明未完成部分；请求限制在自定义请求体合并后生效，Gemini 同时移除内置搜索和网页读取。收尾请求返回的新工具调用不执行，未返回正文时显示查询未完成。普通执行异常仍沿用工具错误结果，不按参数错误丢弃。
+
+### Code Mode
+
+`GenerationHandler` 在模型支持工具且存在可用工具时注册原生 `codemode(code)`，无需工作区或额外 skill。内部保留完整工具集；明确标记 `deferToCodemode` 的免审批 MCP、搜索和工作区工具只在 `codemode` 内提供。系统提示按工具名固定排序，默认仅发送名称、最多 160 字符的用途摘要及 `inputSchemaDeferred`；只有 `workspace_capabilities`、`workspace_list_files`、`workspace_read_file` 可以提前发送完整定义，且每项紧凑 JSON 不超过 3000 个 Unicode 字符。工具搜索和参数查询统一通过 `api()`：已知工具缺少完整参数时，用 `api(name)`；多个工具用 `api(...names)` 一并查询；不知道工具名时用 `api({query: "关键词", namespace: "workspace", limit: 6})`，其中 namespace 可省略、按工具名前缀筛选，limit 接受 1..20。返回数组中的每项保留完整参数约束，工作区工具同时返回操作示例，搜索后无需再次查询定义。`api()` 无参数时列出当前工具名称与摘要，无匹配时返回空数组；每次最多接受 20 个查询，批量结果按工具名去重。当前对话已有完整定义时直接复用。查询结果随工具消息向后追加，不改写系统目录或普通工具列表。图片、记忆、技能、提问和需要审批的工具保留普通入口；普通工具仅发送用途说明及正式参数表。`data/ai/codemode/` 负责目录、脚本选项、内部调度和执行记录；`AndroidCodemodeVm` 通过 JNI 使用 `workspace` 模块的独立 `libcodemode`。脚本辅助代码基于 Pi `@earendil-works/pi-codemode` 1.4.0 的 prelude，查询入口参考 Pi 1.9 的 `api()` 设计，原生引擎为 QuickJS-NG 0.18.0，来源与许可见 [UPSTREAM.md](../UPSTREAM.md)。
+脚本支持顶层 `await` / `return`、`tools.<name>(args)`、`text()`、`console`、`image(base64DataUrl)` 和 `exit()`；`api()` 按当前助手的工具列表查找名称和实际参数定义，脚本只提供这一种查询入口。工具名称可使用方括号原名访问，避免标识符转换冲突。单个文本结果若为 JSON，交给脚本时转换成 JSON 值；其他文本保留字符串，混合内容使用内容数组。完整中间文本结果交给脚本，正常完成时模型收到脚本选择的输出；脚本失败、超时或取消时，程序将已成功调用的结果预览和各项状态补入输出并与终态一同保存，按输出预算为每项结果分配空间，截取内容标记 `resultTruncated`。文件工具返回的图片同时保留为模型可见图片。独立调用使用 `Promise.allSettled`。已完成的写入不会自动重试。`store` / `load` 仅在本次脚本内使用，不跨调用持久保存。
+
+内部调用执行前使用普通工具的参数校验，并继续走原工具的路径、助手／会话归属及访问锁检查。需要审批的调用返回错误，要求模型从普通入口申请；记忆工具、技能、提问及聊天图片工具保留普通入口，避免绕过记忆模式投影及独立任务流程。MCP 的 `isError` 和连接失败在脚本中表现为可捕获的异常，优先使用 `structuredContent`，兼容仅返回结构化数据的工具。Codemode 内的 `tavily_search` 将结构化、JSON 文本和 Tavily 的纯文本搜索结果统一为带 `results` 数组的对象。独立的 `eval_javascript` 不向脚本开放，JavaScript 计算直接在当前 VM 中完成。显式允许并行的读取最多同时 4 项，其他操作等待前面的读取完成并保存结果后再执行。内部参数、结果预览、状态和错误写入现有 Codemode metadata，保存成功后才把结果交回脚本；最终输出与终态一同持久化，恢复不会自动重放已完成脚本。状态保存与消息发布分开：超时、取消和异常清理期间只保存，消息由生成协程发布；保存或发布失败直接停止生成，不再转为工具输出重发。执行详情沿用现有显示与导出，发送请求和生成摘要时去除本地 metadata。
+
+每次执行创建新的 QuickJS VM，运行在专用后台线程，最多同时存在 2 个 VM，关闭后才释放名额。VM 堆上限 32 MiB、栈上限 512 KiB，不注册文件系统、网络、模块加载器或宿主对象，禁用阻塞式 `Atomics.wait`；对外操作通过工具完成。默认时限 60 秒，可用首行 `// @options: {"timeout_ms":60000,"max_output_tokens":2000}` 调整，时限范围 100～180000 毫秒，输出预算范围 1～16000 token，按每 token 4 个字符估算。每脚本最多 128 次工具／辅助函数调用，单次参数最多 256 KiB，工具结果最多 4 Mi 字符，脚本输出／返回值最多 256 KiB、1000 项；本地参数和结果预览各最多 8192 字符。输出预算超限会截取并标记，脚本总输出超限则失败。原生中断检查同时覆盖执行指令和分批处理的异步任务；取消时停止后续调用、等待正在运行的调用收尾，关闭 VM 后返回，已完成的外部操作保留。
+
+日志 JSON 导出去掉缩进和可由默认值恢复的空字段，保留必需空字段、原始 JSON 中有意义的空值、零值、布尔值及全部错误记录；旧读取器继续使用 schema 7。
+
+回归测试：app `data/ai/codemode/CodemodeApiTest.kt`、`data/ai/codemode/CodemodeToolRoutingTest.kt`、`data/ai/codemode/CodemodeRunnerTest.kt`、设备 `data/ai/codemode/CodemodeInstrumentedTest.kt`，以及现有 `CodemodeContextCompressionTest.kt`、`ToolInvocationExecutorTest.kt` 和 `CodemodeToolContentTest.kt`。
 
 ### MCP 多密钥
 
@@ -135,13 +160,36 @@ ChatPage / ChatVM
 
 AI 文件读写、编辑只接受 `/workspace` 或其子路径，走工作区文件区 API。路径规范化须拒绝越界、空字节、相邻前缀目录和外部目录；授权还要核对助手/会话的工作区归属。不能把描述文字或用户审批当成路径检查的替代品。
 
+### 工作区页面与文件操作
+
+- 聊天输入框上方显示工作区名称和当前目录，可直接打开文件页、切换工作区或创建并绑定。绑定属于助手，切换时显示影响范围。
+- 文件页按目录分页读取，显示总数，支持当前目录名称搜索、名称／修改时间／大小排序、新建、重命名、多选移动和删除。目录栏可直接跳转到上级目录，并保留各目录的滚动位置。
+- 页面在前台时监听当前目录变化，AI 写入、编辑和命令生成文件后自动刷新；切换目录时取消旧请求并校验返回顺序。文件列表更新与空间统计分开，进入管理页时统计当前工作区的文件、HOME 和临时目录占用。管理页保留工作区信息、文件与运行文件占用及命令超时；工作区工具保留归属校验，执行时直接返回结果。
+- 编辑器通过 ViewModel 保留草稿，显示未保存／保存中／已保存状态，离开前可保存、放弃或继续编辑。保存时在工作区写锁内核对原文件的 SHA-256，变化或删除时保留草稿并提供差异比较；用户比较后再次保存仍会核对最新版本。文本写入先写临时文件，再替换目标文件。
+- Markdown 提供阅读与编辑切换，CSV／TSV 按表格预览，代码阅读支持高亮和行号，超过 512 KiB 的文本按页只读查看。查找范围为当前已载入的文件或页面。
+- 新建、重命名失败时保留弹窗输入，导入文件夹显示已处理项数与当前路径，完成后显示实际保存路径。外部应用打开、导出和分享失败时显示错误。
+- AI 文件写入结果显示内容摘要，编辑结果显示增删统计与差异，点击步骤可查看完整内容；命令与 Python 结果显示退出状态和输出摘要。文件结果保留本地 `workspace_id`／`workspace_path` 元数据，该元数据不改变发给模型的工具正文。
+- 命令页显示并可切换 `/workspace` 内的执行目录，支持历史命令复用、输出选择复制、运行时长、完整日志入口和离开前取消确认。执行输出在命令完成后显示。
+
+界面与状态代码位于 `ui/pages/extensions/workspace/`；聊天入口位于 `ui/components/ai/WorkspaceChatBar.kt`，文件工具摘要与详情位于 `ui/components/message/tools/WorkspaceToolUIs.kt`。目录观察、分页和保存检查通过 `WorkspaceRepository` 进入 `WorkspaceManager`／`WorkspaceFileSystem`，保持原有路径与工作区锁约束。
+
 ### 默认命令运行时与 Python
 
-应用依赖注入在 `RepositoryModule.kt` 设置 `portableRuntime = true`，使用 `KotlinWorkspaceShellRunner`，不是 `WorkspaceManager` 构造器的默认值。支持有限命令、管道、重定向、`&&` 及 `python`/`python3`，不调用完整 Bash 或 apt，不提供任意 Linux 命令、交互式 PTY 或包管理器。默认工作区页面无 Linux 安装、共享/私有切换和 apt 入口；终端为命令输入、执行、取消与结果历史。
+应用依赖注入在 `RepositoryModule.kt` 设置 `portableRuntime = true`，使用 `KotlinWorkspaceShellRunner`，不是 `WorkspaceManager` 构造器的默认值。支持有限命令、管道、重定向、`&&` 及 `python`/`python3`，不调用完整 Bash 或 apt，不提供任意 Linux 命令、交互式 PTY 或系统包管理器；Python 兼容 wheel 可按需在线安装。默认工作区页面无 Linux 安装、共享/私有切换和 apt 入口；终端为命令输入、执行、取消与结果历史。
+
+`WorkspaceReminderTransformer.kt` 按全局、工作区根目录和当前目录读取 `AGENTS.md`；正文完全一致时只注入一次，并保留每个来源路径。去重后的正文保留最后出现的位置，维持不同规则的覆盖顺序；空白和换行不同的正文分别保留。
+
+模型工作区常驻提示只保留路径边界、工具选择、分页、输出核对和临时文件规则；使用 Shell 或 Python 前，通过 `workspace_capabilities` 按需读取命令、依赖、操作符、路径和上限。循环、heredoc、通配符展开、命令替换、用户变量及 stderr 重定向不可用。`workspace_python(code 或 path, cwd, timeout)` 接受内联代码或工作区已有 `.py` 文件，两项必须且只能提供一项，源码上限均为 1 MiB。已有脚本直接传 `path` 执行；Android 内嵌 Python 环境不支持通过 `subprocess` 配合 `sys.executable` 再启动 Python。脚本路径经文件接口校验后执行，沿用工作区归属、独占锁、超时与进程终止检查，返回标准输出/错误、异常类型和源代码行号，以及 `createdFiles`、`modifiedFiles`、`movedFiles`、`deletedFiles`；兼容字段 `generatedFiles` 保留新建和修改文件，纯移动不列为产物。`workspace_list_files` 按页返回文件名、绝对路径、大小、修改时间和目录标记，每页最多 100 项；`workspace_read_file` 文本按从 0 开始的 UTF-16 字符位置分段读取，每页最多 12000 字符。两者的正整数 `limit` 超过上限时按上限取一页，使用 `nextOffset`/`hasMore` 继续读取。工作区写文件接受 `content` 作为 `text` 的别名，编辑文件接受 `oldText`、`newText`、`replaceAll` 作为 `old_text`、`new_text`、`replace_all` 的别名；同一字段存在不同值时在执行前拒绝。普通工具入口与 codemode 均在参数检查前执行相同的转换，历史调用保留原始参数。codemode 默认输出预算为 8000 字符，常用读取示例采用 `limit=1000`，每次返回一页及 `offset`、`nextOffset`、`hasMore`；JSON 转义和附加字段也计入输出预算。输出截断时先用原 `offset` 缩小页长或提高 `max_output_tokens` 重读，收到完整页后再推进；批量读取应先筛选或汇总再返回。`workspace_preview_csv` 通过 Kotlin 流式 CSV 解析器读取 UTF-8/BOM 表头、数据记录数和样本，不启动 Python，正确处理引号内换行，首条记录作为表头，后续空记录计入数据记录数。`workspace_preview_json` 支持 UTF-8/BOM 的 JSON 与 JSONL，返回顶层类型、准确记录数、顶层键、字段出现次数和类型计数及前 N 条样本；JSON 对象和标量计为一条，数组按元素计数，JSONL 忽略空行。字段摘要最多检查前 1000 条、保留 100 个字段，返回 `inspectedRecords`、`summaryComplete` 和截断标记，样本最多 20 条、合计 6000 字符。JSON 文件和 JSONL 单行各限制为 32 MiB、250000 个词元（键名、值和容器起始符），嵌套最多 64 级，JSONL 逐行读取，不启动 Python。`workspace_move_files` 接受最多 100 对绝对源/目标路径，先校验全部路径，再逐项移动文件或目录并返回 `movedFiles` 和 `failedMoves`；创建目标父目录，拒绝覆盖已有目标，取消时停止后续移动。Gemini 发送工作区工具的单个 JSON 对象结果时直接写入 `functionResponse.response`，避免再次包装为字符串；普通文本与其他工具的现有格式保持兼容。
+
+常用文件处理优先调用 `WorkspaceNativeTools.kt` 中的内置工具，核心处理在 `data/workspace/WorkspaceNative*.kt`。工作区提示词要求模型先确认真实路径与字段，再按参数处理；预览、筛选、汇总、搜索、替换和去重示例随 `api(name)` 按工具返回。`WorkspaceNativeToolsTest` 从实际工具定义查询结果中提取示例，核对工具注册和能力清单、校验参数，并对真实测试文件执行所有示例、复核完整输出及原件。`workspace_csv` 支持筛选、选列、文本/数值排序，以及按列分组或整体 count/sum/mean/min/max；数字采用十进制计算，空白值单列为 missingCount，非法数字报错。CSV 转换要求表头唯一且非空、记录字段数一致，最多 100000 条记录、10000 组；预览流式计数，单条记录最多 1 MiB 字符、1000 列。`workspace_json` 支持对象记录筛选、顶层字段提取及 JSON 数组/JSONL 转换，保留缺失字段与 null 的差异，最多处理 100000 条记录。`workspace_text` 支持字面文本搜索、全部替换和保留首次出现顺序的逐行去重，输入最多 8 MiB，去重最多 100000 行。三个工具的输出最多 2 MiB，返回准确计数及有界样本；CSV/JSON 工具未给 outputPath 时只返回预览，交付完整结果须指定新文件。文本替换和去重必须给 outputPath。输入、处理和保存均在同一个工作区存储锁内执行，读写沿用助手/会话归属和路径校验，UTF-8 解码失败直接报错；内置文件处理共用一个后台执行线程，避免多个会话同时解析大文件。保存使用现有临时文件替换流程，拒绝覆盖已有文件，并返回 outputPath、createdFiles 和 generatedFiles；超限或功能未覆盖的任务由模型使用 Python。批量改名和归类使用 `workspace_move_files`。
+
+跨文件检索使用只读原生工具 `workspace_search(path, query, regex, ignoreCase, recursive, excludeDirs, extensions, limit, contextLines, maxFileBytes)`，直接读取当前 UTF-8 文本，不建索引。默认递归、字面匹配、区分大小写，所有目录和扩展名均参与搜索；只有显式传入 `excludeDirs` 才按精确、区分大小写的目录名在各级跳过，同名子目录全部排除；参数拒绝相对路径和路径分隔符。`extensions` 可按后缀筛选。默认返回 50 条匹配行，每条前后各 2 行上下文，最多 100 条、前后各 5 行；路径为 `/workspace` 绝对路径，行列从 1 开始，列按 UTF-16 字符计数，同一匹配行只返回一次。`matches` 返回命中行列及从 0 开始的 `contextBlock` 引用，`contextBlocks` 将同文件重叠或相邻的上下文区间合并，区间内源文件每行只出现一次。每段摘录最多 500 字符并标出截断和起始列，命中信息与上下文合计最多 24000 个序列化字符。默认跳过超过 8 MiB 的单文件，`maxFileBytes` 最大 10 MiB；二进制、非 UTF-8、不可读文件和符号链接返回跳过原因；`skippedFilesCount` 统计跳过的文件/链接，`skippedDirectoriesCount` 统计排除或无法遍历的目录，目录内未遍历的文件不计入文件数。`scannedFiles` 统计已开始内容搜索的 UTF-8 文件，`examinedFilesCount` 还包含筛选后被跳过的候选文件。单次最多读取 64 MiB、访问 10000 个目录项、运行 10 秒，并限制正则读取字符次数。正则使用 RE2/J 的 RE2 语法，逐行匹配，拒绝回看、前瞻和反向引用；引擎直接读取带取消及时间检查的字符序列，Android 与 JVM 使用同一条检查路径。`scanComplete` 表示遍历是否完成，`coverageComplete` 和 `countsComplete` 还要求没有无法读取或不支持的文件，显式目录排除和非递归范围不计为覆盖缺失。`matchedLines`/`matchedFiles` 在完整计数时为准确值，否则为已经发现的数量；`truncated` 表示有匹配行未返回或扫描提前停止，摘录截断另在各摘录中标记。搜索沿用助手/会话归属校验、工作区只读存储锁、单后台线程和取消检查；`WorkspaceNativeSearchTest` 覆盖真实文件搜索、默认目录范围、显式排除、匹配模式、过滤、上下文、截断、跳过原因和路径边界。
+
+Python 运行临时目录位于工作区外的本次执行目录，完成后自动清理，超时或取消时随工作进程会话目录清理。普通成功输出直接内联返回，不在工作区创建日志目录；失败、长输出或保存不完整时，仅将非空流副本保留在 `/workspace/.tmp/python-*`，供文件工具继续读取，已返回的路径不会随下一次执行删除。其他命令的长输出仍使用 `/workspace/.tmp/` 独立子目录，最终文件留在用户指定目录。Python 的单个流在内存保留 128 Ki 字符，在文件最多保存 8 MiB UTF-8 数据；`stdoutPath`/`stderrPath` 可由文件工具分段读取，`outputComplete=false` 标记保存不完整。文件变更列表比较大小、修改时间和文件标识；完整扫描时，依据同一设备和 inode 匹配唯一的源/目标路径以识别移动，移动且内容变化的目标同时列为修改。扫描最多 10000 个条目，各变更列表最多返回 500 项，超限设置 `fileListTruncated`，扫描不完整时不推断移动。生成编排中的长工具结果也保存在工作区内，并提供文件读取方法。绘图库在首次导入时配置，普通 CSV/JSON 脚本无需预加载 Matplotlib。交付前指引要求重新打开结果、核对记录和分组数量、区分字段缺失与数值为 0，并为计费和故障归因提供对应证据；统计与结论由模型按指引复核。
 
 工作区保留独立文件区、HOME 和临时目录，命令路径映射为 `/workspace`、`/root`/`/home`、`/tmp`。Python 通过 Chaquopy 在同 UID、`exported=false` 的 `:workspace_python` 工作进程执行；正常完成、超时和取消后都终止整个进程并确认退出，未确认时保留终止待处理状态。该进程不是 Android isolatedProcess；路径映射与进程重建不构成安全隔离，不能声称阻止 Python 读取应用数据、调用原生能力或联网。AI 文件工具的 `/workspace` 路径边界和助手/会话归属检查不变。
 
-普通工具调用由 `ToolInvocationExecutor.kt` 调度。`Tool.supportsParallelCalls` 默认关闭，内置搜索、网页读取、文件读取、历史查询和分层记忆读取显式开启；相邻只读调用每批最多并行 4 项，其他调用作为顺序屏障。结果在生成所在协程逐项持久化和发布，消息中的工具顺序保持模型原始顺序，持久化失败会停止后续调用。工作区只读权限检查和文件导出使用共享读锁，写入、命令、备份及权限变更使用独占锁；取消时保留已完成结果。旧执行记录的数据结构、显示、导出和中断恢复继续兼容。
+普通工具调用由 `ToolInvocationExecutor.kt` 调度。`Tool.supportsParallelCalls` 默认关闭，内置搜索、网页读取、文件读取和历史查询显式开启；相邻只读调用每批最多并行 4 项，其他调用作为顺序屏障。结果在生成所在协程逐项持久化和发布，消息中的工具顺序保持模型原始顺序，持久化失败会停止后续调用。工作区只读权限检查和文件导出使用共享读锁，写入、命令、备份及权限变更使用独占锁；取消时保留已完成结果。旧执行记录的数据结构、显示、导出和中断恢复继续兼容。
 ### 旧 Linux 工作区迁移
 
 - 迁移到独立 HOME，复制并核对旧私有 `linux/root`；已有独立 HOME 的工作区沿用其 HOME。
@@ -151,8 +199,9 @@ AI 文件读写、编辑只接受 `/workspace` 或其子路径，走工作区文
 
 ## 6. 记忆、检索、总结与数据库兼容
 
-- 普通记忆 DAO 查询按 `id DESC`，页面、模型记忆正文及 `memory_tool` 返回仅使用编号与正文；分层记忆按更新时间及 ID 排序，通过专用工具按需读取完整字段并支持锚定修改。普通记忆的模型编辑、删除操作校验当前助手或全局记忆归属。
-- 发送请求时按记忆模式过滤工具定义与历史调用；普通模式移除分层工具调用及结果，并将旧 `memory_tool` 输入、结果收敛为普通字段。关闭记忆时移除历史记忆工具调用。原聊天记录保留。摘要格式 v3 不收录记忆工具输入与结果；旧摘要来源涉及当前模式不允许的记忆信息时回到原文重新处理。
+- 记忆 DAO 查询按 `id DESC`，页面、模型记忆正文及 `memory_tool` 返回仅使用编号与正文。模型编辑、删除操作校验当前助手或全局记忆归属。旧助手配置中的 `useLayeredMemory` 字段读取时忽略，已开启记忆的助手使用普通记忆；已有记录及数据库字段保留。
+- 发送请求时按记忆开关过滤工具定义与历史调用；旧版分层工具调用及结果始终从请求中移除，并将旧 `memory_tool` 输入、结果收敛为普通字段。关闭记忆时移除历史记忆工具调用。原聊天记录保留。摘要格式 v3 不收录记忆工具输入与结果；旧摘要来源涉及当前模式不允许的记忆信息时回到原文重新处理。
+- 普通记忆缓存优先保留会话前缀：初始基线固定在系统提示之后，修改和删除按编号在发生位置追加修订，后续工具调用与问答继续向后增长。记忆基线、修订及其来源校验随消息 JSON 保存，重启恢复同一排列；新生成的记忆块使用紧凑 JSON，修订仅附带简短应用规则，已有持久记忆块的正文逐字保留；取消按 4 KiB 自动合并，仅在上下文压缩建立新摘要时重建记忆基线。候选状态与请求原件一起提交成功后才发送，失败重试复用已保存状态。
 - 历史参考与普通记忆是不同机制。FTS5 使用 `simple` tokenizer 与 jieba 查询，不是全库 Embedding。
 - AI 历史搜索限当前助手、排除当前会话并控制同会话命中；App 消息搜索默认当前助手，可切换所有助手，同时匹配标题（包含匹配）与正文（FTS）。索引可覆盖备选消息，不等同于总结的可见分支选择。
 - 永久会话编号由 Repository 事务分配，全局唯一且删除不回收；新增/导入不能绕过分配路径。
@@ -166,12 +215,12 @@ AI 文件读写、编辑只接受 `/workspace` 或其子路径，走工作区文
 
 当前备份与快照采用 v2：持久设置、可选数据库、工作区 TAR 与 manifest。每个工作区使用 `files.tar` 和 `home.tar`，不携带 Linux rootfs，不依赖源设备 ABI，也不恢复共享/私有 Linux 环境。旧“文件”选项只控制 upload/skills/fonts 等兼容项。
 
-本地备份可选择一个完整基础备份，导出直接依赖该完整包的增量备份，不依赖此前增量。增量索引为 v2，运行时标识必须是 `portable-v1`；只保存变化的 ZIP 条目，工作区 TAR 有变化时保存整个 TAR。恢复时选择对应完整包，流式组合两包并校验长度、SHA-256、CRC 与累计预算；缺失或选错基础包会停止恢复。包含附件目录时按当前内容整体替换，保留删除和空目录状态。恢复专用入口兼容旧 Linux v2 完整包及依赖该完整包的旧增量 v1：按原始 manifest SHA 匹配基础包，校验全部载荷后仅迁移聊天、设置、附件及工作区 files/HOME，Linux 载荷流式校验后丢弃，清空旧运行环境元数据。新导出、增量 plan/encode 和标准验证仍要求便携格式；不支持链式增量。WebDAV/S3 继续使用完整备份。
+本地、WebDAV 和 S3 均使用可单独恢复的完整备份。包含附件目录时按备份内容整体替换，保留删除和空目录状态。恢复专用入口兼容旧 Linux v2 完整包：校验载荷后迁移聊天、设置、附件及工作区 files/HOME，丢弃 Linux 载荷并清空旧运行环境元数据。新导出与标准验证仍要求便携格式。
 
-已压缩附件采用 DEFLATE level 0，其他条目使用快速压缩；导出自检流式验证 TAR，不重复解压工作区。数据库快照遇忙重试，首次成功立即返回。备份耗时记录保留最近 20 次，记录阶段、耗时、次数、字节数、条目数与完成状态，数据库恢复后补记重启结果。父阶段包含子阶段，不能重复相加。
+已压缩附件采用 DEFLATE level 0，其他条目使用快速压缩；导出自检流式验证 TAR，不重复解压工作区。数据库快照遇忙重试，首次成功立即返回。
 
 - **新导出不是加密包**，设置保留 API Key、URL、MCP token 和同步凭据。用户数据库与工作区也可能含敏感内容，禁止公开上传。
-- 恢复入口拒绝归档格式 v1、旧加密包和无 v2 manifest 的归档；旧增量索引 v1 仅与旧 Linux v2 基础及当前清单配对时可恢复。旧加密辅助源码仍在，不代表当前入口支持旧加密包或自动加密。
+- 恢复入口拒绝增量备份、归档格式 v1、旧加密包和无 v2 manifest 的归档。旧加密辅助源码仍在，不代表当前入口支持旧加密包或自动加密。
 - manifest 的长度与 SHA-256 校验解决完整性问题，不解决保密性或来源认证。
 - 数据库备份涉及 WAL checkpoint；恢复有暂存、路径/符号链接校验、回滚记录，含数据库的恢复要求重启。
 - 工作区源指纹只检测变更，不是冻结所有外部文件句柄的文件系统事务。备份时避免外部程序继续写入。
@@ -190,9 +239,9 @@ AI 文件读写、编辑只接受 `/workspace` 或其子路径，走工作区文
 | NDK | 28.2.13676358，当前 AGP 默认值，项目未显式指定 ndkVersion |
 | CMake | 3.22.1（`workspace/build.gradle.kts`） |
 | ABI | 默认 arm64-v8a；`-PtargetAbis=x86_64` 可单独构建模拟器包，两种架构可用逗号分隔 |
-| App 版本 | 2.4.19 / versionCode 187，以 `app/build.gradle.kts` 为准 |
+| App 版本 | `app/build.gradle.kts` 中的 `versionName` / `versionCode` |
 | 本地 Python | Chaquopy 17.1.0；`.python-version` 固定 3.13.16，构建机完整版本必须一致 |
-| 固定 Python 依赖 | `app/requirements.txt` 固定 numpy、pandas、matplotlib、openpyxl 及全部间接依赖 |
+| Python 第三方依赖 | 默认不预装；通过 `python3 -m pip install` 在线安装兼容 wheel，所有工作区共享 |
 
 1. 安装 JDK、SDK 平台 37、对应构建工具、NDK 与 CMake；将 `JAVA_HOME`、`ANDROID_HOME`/`ANDROID_SDK_ROOT` 指向实际目录。
 2. 在仓库根建立 `local.properties`，它已被 Git 忽略。例如：
@@ -203,9 +252,9 @@ sdk.dir=C\:\\Android\\Sdk
 
 3. 完整 APK 构建需要由项目维护者提供自己的 `app/google-services.json`，不要使用随机配置或提交私有配置。
 
-构建会检查 `.python-version` 是否由当前 Chaquopy 提供，并核对本机解释器的完整版本；不匹配时停止。解释器按 `-PbuildPython`、`HEIMAO_BUILD_PYTHON`、`local.properties` 的 `python.executable`、默认 `python` 的顺序选择，验证后使用绝对路径。应用 Python 工作进程启动时再次核对完整版本。源码、依赖和标准库必须成功编译为 Python 字节码。CI 从同一 `.python-version` 配置解释器。
+构建会检查 `.python-version` 是否由当前 Chaquopy 提供，并核对本机解释器的完整版本；不匹配时停止。解释器按 `-PbuildPython`、`HEIMAO_BUILD_PYTHON`、`local.properties` 的 `python.executable`、默认 `python` 的顺序选择，验证后使用绝对路径。应用 Python 工作进程启动时再次核对完整版本。随包源码和标准库必须成功编译为 Python 字节码。CI 从同一 `.python-version` 配置解释器。
 
-Python 依赖打包使用 `prune<Variant>PythonRequirements` Sync 任务，将 Chaquopy 安装输出复制到 `app/build/python/prunedRequirements/<variant>/`，仅排除 numpy、pandas、matplotlib、mpl_toolkits 的 `tests` 目录，再生成 `.imy` 和 `build.json`。保留原安装输出、`testing`、`_testing`、字体和运行库；依赖升级或 Chaquopy 插件升级时需复核该任务衔接，并执行 `AndroidWorkspacePythonExecutorTest` 验证计算、中文绘图和 Excel 读写。Android 语言资源只打包应用已有的英语、日语、韩语、俄语和简繁中文。
+Python 默认仅提供解释器、标准库及 Chaquopy 运行所需组件，`app/requirements.txt` 为空，构建不安装第三方业务依赖。`workspace_packages.py` 在用户执行 `python3 -m pip install 包名[==版本]` 时首次在线下载 pip，并解析、下载兼容 wheel；安装源沿用清华 PyPI 与 Chaquopy Android wheel 仓库，不在设备编译源码；下载通过 Android 自带 HTTPS 连接并校验证书，pip 的依赖解析和下载复用同一连接适配。`python3 -m pip list` 列出当前依赖和已保留的其他环境；`--upgrade` 允许更新版本，`--force-reinstall` 用于修复。所有工作区共用 `Context.filesDir/python-packages`，与 HOME、缓存和执行临时目录分开；通过现有 Python 执行全局锁串行安装和运行。按 Python 兼容版本、运行时及设备架构区分环境，每个 wheel 写入独立目录，完整落盘后原子切换 `active.json`，重复安装复用已有依赖；安装包保存在当前兼容环境的共享 wheel 目录，后续增加依赖时复用下载结果，未指定升级时固定已有依赖版本。覆盖安装、升级、重启、结束执行及临时清理保留依赖；不兼容环境保留原文件并提示重新安装，安装失败保留原生效记录。共享依赖不随单个工作区删除，也不随工作区 HOME 备份迁移，换机后按需安装。`AndroidWorkspacePythonExecutorTest` 覆盖在线安装、跨工作区复用、临时清理、计算、中文绘图和 Excel 读写。Android 语言资源只打包应用已有的英语、日语、韩语、俄语和简繁中文。
 4. 在仓库根执行：
 
 ```bash
@@ -225,7 +274,7 @@ Git Bash 使用 `./gradlew`；PowerShell 使用 `.\gradlew.bat`。依赖来自 G
 git diff --check
 ./gradlew :workspace:testDebugUnitTest --tests me.rerere.workspace.PortableWorkspaceTest
 ./gradlew :app:testDebugUnitTest --tests 'me.rerere.rikkahub.data.workspace.WorkspaceArchiveV2Test' -x :app:processDebugGoogleServices
-python -m unittest discover -s app/src/androidTest/python -p 'test_workspace_runner.py'
+python -m unittest discover -s app/src/androidTest/python -p 'test_workspace_*.py'
 ./gradlew :app:testDebugUnitTest -x :app:processDebugGoogleServices
 ./gradlew :ai:testDebugUnitTest
 ./gradlew :app:compileDebugAndroidTestKotlin -x :app:processDebugGoogleServices
@@ -240,9 +289,11 @@ python -m unittest discover -s app/src/androidTest/python -p 'test_workspace_run
 | --- | --- |
 | 路径/工具边界 | app `data/ai/tools/WorkspaceToolsTest.kt` |
 | 便携命令、HOME 迁移与故障恢复 | workspace `PortableWorkspaceTest.kt`；设备 `PortableWorkspaceInstrumentedTest.kt` |
-| Python 路径、执行、进程终止与取消 | `app/src/androidTest/python/test_workspace_runner.py`；app 设备 `data/workspace/python/AndroidWorkspacePythonExecutorTest.kt` |
+| 内置 CSV/JSON/文本处理与路径 | app `data/workspace/WorkspaceNativeFilesTest.kt`、`data/ai/tools/WorkspaceNativeToolsTest.kt`、`data/ai/tools/WorkspaceToolsTest.kt`；workspace `WorkspaceNativeReaderTest.kt` |
+| Python 路径、依赖共享与持久保存、进程终止与取消 | `app/src/androidTest/python/test_workspace_runner.py`、`test_workspace_packages.py`；app 设备 `data/workspace/python/AndroidWorkspacePythonExecutorTest.kt` |
+| 工作区浏览、保存冲突与预览 | workspace `WorkspaceBrowserEditingTest.kt`、`WorkspaceRuntimeFilesTest.kt`；app `ui/pages/extensions/workspace/WorkspacePreviewTest.kt`；设备 `ui/pages/extensions/workspace/WorkspaceExperienceInstrumentedTest.kt` |
 | FTS 隔离 | app `data/db/fts/MessageFtsManagerQueryTest.kt` |
-| 分层记忆 | app `data/repository/LayeredMemory*Test.kt`、`data/ai/LayeredMemoryPromptTest.kt` |
+| 记忆与缓存 | app `data/ai/MemoryModeTest.kt`、`MemoryIsolationTest.kt`、`MemorySnapshotTest.kt`、`MemoryCacheContinuationTest.kt` |
 | 总结与临时上下文 | app `data/summary/ConversationSummaryTest.kt`、`data/ai/GenerationHandlerContextTest.kt` |
 | v2 备份/快照、安全、回滚、schema | app `data/workspace/WorkspaceArchiveV2Test.kt`、`data/workspace/WorkspaceArchive*Test.kt`、`data/workspace/WorkspaceSnapshotTest.kt`、`data/workspace/RoomSchema31Test.kt`、`data/workspace/SharedWorkspaceArchiveTest.kt`；设备 `data/workspace/PortableWorkspaceBackupInstrumentedTest.kt` |
 

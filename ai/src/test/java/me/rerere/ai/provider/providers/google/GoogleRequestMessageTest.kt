@@ -415,6 +415,37 @@ class GoogleRequestMessageTest {
             response?.get("result")?.jsonPrimitive?.content?.contains("Expected output value") == true)
     }
 
+    @Test
+    fun `workspace JSON results are sent as objects while text and arrays remain valid`() {
+        val outputs = listOf(
+            "workspace_python" to """{"exitCode":0,"stdout":"中文\n\"引号\"","createdFiles":[]}""",
+            "workspace_list_files" to """{"entries":[{"name":"数据.csv"}]}""",
+            "workspace_preview_json" to """{"topLevelType":"array","recordCount":2}""",
+            "workspace_python" to "plain failure",
+            "workspace_python" to "[1,2]",
+            "workspace_python" to "{invalid",
+            "search" to """{"results":[]}""",
+        )
+        val messages = listOf(UIMessage.user("Use tools"), UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = outputs.mapIndexed { index, (name, output) ->
+                createExecutedTool("call_$index", name, "{}", output)
+            },
+        ))
+        val responses = invokeBuildContents(messages).flatMap { message ->
+            message.jsonObject["parts"]!!.jsonArray.mapNotNull { part ->
+                part.jsonObject["functionResponse"]?.jsonObject?.get("response")?.jsonObject
+            }
+        }
+        assertEquals(outputs.size, responses.size)
+        outputs.take(3).forEachIndexed { index, (_, output) ->
+            assertEquals(kotlinx.serialization.json.Json.parseToJsonElement(output), responses[index])
+        }
+        outputs.drop(3).forEachIndexed { index, (_, output) ->
+            assertEquals(output, responses[index + 3].getValue("result").jsonPrimitive.content)
+        }
+    }
+
     // ==================== Helper Functions ====================
 
     private fun createExecutedTool(

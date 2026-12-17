@@ -69,6 +69,7 @@ sealed interface ChatLogEntry {
         val cacheDiagnostic: PromptCacheDiagnostic? = null,
         val stepId: String? = null,
         val cacheReadReported: Boolean? = null,
+        val cacheWriteReported: Boolean? = null,
     ) : ChatLogEntry {
         /** 缓存命中率 = 缓存读 ÷ 输入 token。没有输入时无意义，返回 null。 */
         val cacheHitRate: Double?
@@ -127,6 +128,7 @@ sealed interface ChatLogEntry {
         val errorMessage: String,
         /** 上游返回的报错码，拿不到时为 null。 */
         val upstreamCode: String? = null,
+        val input: ToolCallInput? = null,
     ) : ChatLogEntry
 
     /** 一次记忆工具（memory_tool / memory_read / memory_write / memory_consolidate）调用失败。 */
@@ -141,6 +143,7 @@ sealed interface ChatLogEntry {
         val recordId: Int? = null,
         val errorType: String,
         val errorMessage: String,
+        val input: ToolCallInput? = null,
     ) : ChatLogEntry
 
     /** 崩溃。由 CrashHandler 在崩溃线程上同步写入。 */

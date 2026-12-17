@@ -76,9 +76,7 @@ class MemoryIsolationTest {
                 if (requestMessage.role == me.rerere.ai.core.MessageRole.USER) continue
                 assertEquals(mode.toolNames, requestMessage.getTools().map { it.toolName }.toSet())
                 assertTrue(requestMessage.toText().contains("business answer"))
-                if (mode != MemoryMode.LAYERED) {
-                    assertFalse(Json.encodeToString(requestMessage.parts).contains("PRIVATE"))
-                }
+                assertFalse(Json.encodeToString(requestMessage.parts).contains("PRIVATE"))
             }
         }
         assertEquals(parts, original.parts)
@@ -112,6 +110,31 @@ class MemoryIsolationTest {
         assertFalse(payload.toString().contains("PRIVATE"))
     }
 
+    @Test fun `existing memory rows keep their body and metadata when read through ordinary memory`() = runBlocking {
+        val legacy = MemoryEntity(
+            id = 12, assistantId = "a", content = "existing instructions", title = "existing title",
+            category = "SOP", updated = "2026-08-20", confidenceFlags = "[\"verified\"]",
+            tags = "[\"project\"]", product = "device", status = "active",
+        )
+        val dao = Proxy.newProxyInstance(MemoryDAO::class.java.classLoader, arrayOf(MemoryDAO::class.java)) { _, method, args ->
+            when (method.name) {
+                "getMemoriesOfAssistant", "getMemoriesOfAssistantForPrompt" -> {
+                    assertEquals("a", args!![0])
+                    listOf(legacy)
+                }
+                else -> error("Unexpected DAO call: ${method.name}")
+            }
+        } as MemoryDAO
+        val repo = MemoryRepository(dao)
+        val saved = repo.getMemoriesOfAssistant("a").single()
+        assertEquals(legacy.content, saved.content)
+        assertEquals(legacy.title, saved.title)
+        assertEquals(listOf("verified"), saved.confidenceFlags)
+        assertEquals(listOf("project"), saved.tags)
+        assertEquals("device", saved.product)
+        assertEquals(listOf(AssistantMemory(id = 12, content = legacy.content)), repo.getMemoriesOfAssistantForPrompt("a"))
+    }
+
     @Test fun `ordinary updates and deletes reject other assistant and global records`() = runBlocking {
         val own = MemoryEntity(id = 12, assistantId = "a", content = "before", title = "PRIVATE TITLE")
         val global = own.copy(id = 13, assistantId = MemoryRepository.GLOBAL_MEMORY_ID)
@@ -137,6 +160,16 @@ class MemoryIsolationTest {
         assertEquals("PRIVATE TITLE", rows.getValue(12).title)
         repo.deleteMemory(13, MemoryRepository.GLOBAL_MEMORY_ID)
         assertFalse(rows.containsKey(13))
+        val memoryTool = buildMemoryTools({ error("unexpected create") }, { _, _ -> error("unexpected edit") },
+            { id -> repo.deleteMemory(id, "a") }).single()
+        val deletion = buildJsonObject { put("action", "delete"); put("id", 12) }
+        val output = memoryTool.execute(deletion)
+        assertFalse(rows.containsKey(12))
+        val payload = Json.parseToJsonElement((output.single() as UIMessagePart.Text).text).jsonObject
+        assertEquals(setOf("success", "id"), payload.keys)
+        assertTrue(payload.getValue("success").jsonPrimitive.boolean)
+        assertEquals(12, payload.getValue("id").jsonPrimitive.int)
+        assertNotNull(runCatching { memoryTool.execute(deletion) }.exceptionOrNull())
     }
 
     @Test fun `switching modes rejects unsafe saved summaries and rebuilds from business messages`() = runBlocking {
@@ -156,7 +189,6 @@ class MemoryIsolationTest {
             projectMemoryMessages(projectContextBlocks(originals, blocks), MemoryMode.ORDINARY),
         )
         assertTrue(memorySafeContextBlocks(originals, listOf(old), MemoryMode.ORDINARY).isEmpty())
-        assertEquals(listOf(old), memorySafeContextBlocks(originals, listOf(old), MemoryMode.LAYERED))
         var summaries = 0
         val result = prepareContextBlockPrompt(
             conversation, originals, listOf(old), estimatePromptTokens(build(emptyList())),

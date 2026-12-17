@@ -5,7 +5,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.rikkahub.data.model.AssistantMemory
-import me.rerere.rikkahub.utils.JsonInstantPretty
 
 internal fun buildMemoryPrompt(memories: List<AssistantMemory>) =
     buildString {
@@ -22,7 +21,7 @@ internal fun buildMemoryPrompt(memories: List<AssistantMemory>) =
                 })
             }
         }
-        append(JsonInstantPretty.encodeToString(json))
+        append(json.toString())
         appendLine()
     }
 
@@ -33,6 +32,7 @@ internal fun buildMemoryBasePrompt(memories: List<AssistantMemory>) =
         appendLine()
         appendLine("This is the complete baseline memory projection. Apply every later Memory Patch block in order.")
         appendLine("For the same ID, the later upsert wins; a deleted tombstone invalidates all older content for that ID.")
+        appendLine("Do not recreate deleted memories from earlier context. Store that information again only when the user newly requests it.")
         val json = buildJsonArray {
             memories.sortedBy { it.id }.forEach { memory ->
                 add(buildJsonObject {
@@ -41,7 +41,7 @@ internal fun buildMemoryBasePrompt(memories: List<AssistantMemory>) =
                 })
             }
         }
-        append(JsonInstantPretty.encodeToString(json))
+        append(json.toString())
         appendLine()
     }
 
@@ -52,8 +52,7 @@ internal fun buildMemoryPatchPrompt(
     appendLine()
     append("**Memory Patch**")
     appendLine()
-    appendLine("Apply this patch after all preceding memory blocks. For the same ID, this later upsert wins.")
-    appendLine("IDs in deleted are tombstones: ignore any older content for those IDs unless a later patch upserts them.")
+    appendLine("Apply in order: upsert replaces the same ID; deleted IDs are tombstones. Restore deleted information only when the user newly requests it.")
     val json = buildJsonObject {
         put("upsert", buildJsonArray {
             changed.sortedBy { it.id }.forEach { memory ->
@@ -67,7 +66,7 @@ internal fun buildMemoryPatchPrompt(
             deletedIds.sorted().forEach { add(JsonPrimitive(it)) }
         })
     }
-    append(JsonInstantPretty.encodeToString(json))
+    append(json.toString())
     appendLine()
 }
 

@@ -73,19 +73,7 @@ class WorkspaceReminderTransformer(
                 null
             }
         }
-        if (instructions.isEmpty()) return ""
-        return buildString {
-            appendLine()
-            appendLine()
-            appendLine("<workspace_instructions>")
-            appendLine("Follow the AGENTS.md instructions below.")
-            instructions.forEach { (path, content) ->
-                appendLine()
-                appendLine("AGENTS.md source: $path")
-                appendLine(content)
-            }
-            append("</workspace_instructions>")
-        }
+        return buildWorkspaceInstructionsPrompt(instructions)
     }
 
     private companion object {
@@ -93,26 +81,37 @@ class WorkspaceReminderTransformer(
     }
 }
 
-private fun buildWorkspacePrompt(workspace: WorkspaceEntity, cwd: String? = null): String = buildString {
-    appendLine("<workspace>")
-    appendLine("You have access to a persistent Linux workspace named \"${workspace.name}\".")
-    appendLine("- Your file access is confined to `/workspace`; files written there persist across turns of this conversation.")
-    appendLine("- Every path passed to a workspace file tool must be absolute and start with `/workspace` (for example `/workspace/notes.md`).")
-    appendLine("- `workspace_shell` uses a full development shell only in a private Linux environment. In a shared environment it uses a minimal files-only sandbox without public system packages, Python, pip or bash. Its working directory is always `/workspace` or a subdirectory.")
-    appendLine("- Public packages affect every workspace using that environment. Use the public environment maintenance UI for system-wide installation, upgrades, and removal; use a private environment for project dependencies requiring a full Linux shell.")
-    appendLine("- To change public apt packages, use `workspace_apt_plan` first and then `workspace_apt_execute` with the plan ID and fingerprint; execution waits for explicit user confirmation of the simulated changes. Do not use `workspace_shell` for public package management.")
-    appendLine("- In a private environment, use `python3 -m venv /workspace/.venv` and `/workspace/.venv/bin/python -m pip` for project-specific Python dependencies. A private Rootfs does not inherit packages installed in the public Rootfs.")
-    appendLine("- The AI workspace channel does not mount or expose `/skills`, `/upload`, `/tool_outputs`, `/proc`, `/sys`, or external app directories. The PRoot guest root is not Android host root.")
-    appendLine("- Workspace file and shell tools are internal workspace operations and do not require per-call approval.")
-    appendLine("- Keep all user-file operations under `/workspace`.")
-    appendLine("- Available tools:")
-    appendLine("  - `workspace_read_file`: read file contents.")
-    appendLine("  - `workspace_write_file` / `workspace_edit_file`: create files, or make precise edits to existing files.")
-    appendLine("  - `workspace_shell`: run commands and install project-local tools; pass `cwd` as a relative path or an absolute path under `/workspace`.")
-    appendLine("- Prefer `workspace_shell` for tasks that standard Unix tools handle well, and prefer `workspace_edit_file` for targeted edits over rewriting whole files.")
-    if (!cwd.isNullOrBlank()) {
-        appendLine("- Current working directory: `$cwd`. Use this as the default context for file operations and shell commands.")
+internal fun buildWorkspaceInstructionsPrompt(instructions: List<Pair<String, String>>): String {
+    // Keep each body's last position so deduplication preserves instruction precedence.
+    val groups = instructions.withIndex().filter { it.value.second.isNotBlank() }
+        .groupBy { it.value.second }.values.sortedBy { it.last().index }
+    if (groups.isEmpty()) return ""
+    return buildString {
+        appendLine()
+        appendLine()
+        appendLine("<workspace_instructions>")
+        appendLine("Follow the AGENTS.md instructions below.")
+        groups.forEach { group ->
+            appendLine()
+            group.map { it.value.first }.distinct().forEach { path ->
+                appendLine("AGENTS.md source: $path")
+            }
+            appendLine(group.last().value.second)
+        }
+        append("</workspace_instructions>")
     }
+}
+
+internal fun buildWorkspacePrompt(workspace: WorkspaceEntity, cwd: String? = null): String = buildString {
+    appendLine("<workspace>")
+    appendLine("Persistent portable workspace: \"${workspace.name}\". File-tool paths must be absolute under /workspace.")
+    appendLine("Prefer built-in file and CSV/JSON tools; inspect actual paths and fields before processing. Full parameters and examples are available through api(name) inside codemode.")
+    appendLine("Before using shell or Python, query workspace_capabilities for commands, dependencies and limits. workspace_shell is not full Bash: loops, heredoc, glob expansion, command substitution, user variables, stderr redirection and system packages are unsupported. Read stdout/stderr separately.")
+    appendLine("Use workspace_python for tasks beyond built-in tools; supply code or an existing .py path directly. Python shares the app UID and is not a security sandbox.")
+    appendLine("For workspace_read_file inside codemode, start with limit=1000; return one complete page with offset, nextOffset and hasMore. Follow nextOffset only after receiving the full page. If output is truncated, reread the same offset with a smaller limit or a larger max_output_tokens budget.")
+    appendLine("Native transforms need a new outputPath to save complete results. Check failure/truncation flags, reopen saved files, reconcile counts and distinguish absent fields from zero before delivery.")
+    appendLine("Use a unique /workspace/.tmp/ task directory for temporary files; final files go in /workspace or the requested subdirectory. Remove only this task's temporary files and preserve user originals.")
+    if (!cwd.isNullOrBlank()) appendLine("Current working directory: `$cwd`.")
     append("</workspace>")
 }
 

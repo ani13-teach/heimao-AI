@@ -42,7 +42,36 @@ class AndroidWorkspacePythonExecutorTest {
         assertEquals(BuildConfig.PYTHON_VERSION + "\n", result.stdout)
     }
 
+    private fun installPackages(vararg requirements: String) {
+        val result = executor.execute(shell, listOf("-m", "pip", "install") + requirements, null, 600_000)
+        assertEquals(result.stderr + result.stdout, 0, result.exitCode)
+        assertFalse(result.timedOut)
+        assertFalse(result.terminationPending)
+    }
+
+    @Test fun allWorkspacesShareInstalledPackagesAndTemporaryCleanupPreservesThem() {
+        installPackages("openpyxl==3.1.5")
+        val storage = File(app.filesDir, "python-packages")
+        fun manifests() = storage.walkTopDown().filter { it.name == "active.json" }
+            .associate { it.path to (it.readText() to it.lastModified()) }
+        val before = manifests()
+        assertTrue(before.isNotEmpty())
+        val other = File(directory, "second-workspace").apply { mkdirs() }
+        val otherFiles = File(other, "files").apply { mkdirs() }
+        val second = shell.copy(filesDir = otherFiles, workingDir = otherFiles, homeDir = File(other, "home"),
+            tempDir = File(other, "tmp").apply { mkdirs() })
+        shell.tempDir.deleteRecursively()
+        val imported = executor.execute(second, listOf("-c", "import openpyxl; print(openpyxl.__version__)"), null, 120_000)
+        assertEquals(imported.stderr, 0, imported.exitCode)
+        assertEquals("3.1.5\n", imported.stdout)
+        val reused = executor.execute(second, listOf("-m", "pip", "install", "openpyxl==3.1.5"), null, 120_000)
+        assertEquals(reused.stderr, 0, reused.exitCode)
+        assertTrue(reused.stdout.contains("already installed"))
+        assertEquals(before, manifests())
+    }
+
     @Test fun scientificLibrariesExcelAndChinesePlot() {
+        installPackages("numpy==1.26.2", "pandas==2.1.3", "matplotlib==3.8.4", "openpyxl==3.1.5")
         val result = run("""
             import numpy as np, pandas as pd, openpyxl, matplotlib, warnings
             from matplotlib import pyplot as plt

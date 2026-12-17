@@ -26,15 +26,14 @@ class ExternalBackupImportInstrumentedTest {
         val directory = inputDirectory()
         val args = InstrumentationRegistry.getArguments()
         val name = args.getString("archive") ?: error("archive argument is required")
-        require(name == "full.zip" || name == "delta.zip")
+        require(name == "full.zip")
         val archive = File(directory, name)
-        val base = if (name == "delta.zip") File(directory, "full.zip") else null
-        check(archive.isFile && (base == null || base.isFile))
+        check(archive.isFile)
         File(directory, "import-started").writeText(name)
         File(directory, "import-failed").delete()
         try {
             GlobalContext.get().get<WorkspaceArchiveService>().restoreBackupFile(
-                archive, includeDatabase = true, includeFiles = true, baseFile = base,
+                archive, includeDatabase = true, includeFiles = true,
             )
             fail("Database restore must terminate the old process")
         } catch (error: Throwable) {

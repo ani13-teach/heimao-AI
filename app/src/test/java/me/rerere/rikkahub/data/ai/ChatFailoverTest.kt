@@ -95,10 +95,19 @@ class ChatFailoverTest {
         assertEquals(0, calls)
     }
 
-    @Test fun `actual transport retries and fallback share budget and keep prompt and cache identity`() = runBlocking {
+    @Test fun `local session identity preserves API key selection and log grouping`() {
+        val session = conversationSessionId("assistant", "conversation")
+        assertEquals("hm-361c425c6d671782c61f2a50a2df9524", session)
+        assertEquals(session, conversationSessionId("assistant", "conversation"))
+        assertNotEquals(session, conversationSessionId("other", "conversation"))
+        assertNotEquals(session, conversationSessionId("assistant", "other"))
+        assertNotEquals(conversationSessionId("ab", "c"), conversationSessionId("a", "bc"))
+    }
+
+    @Test fun `actual transport retries and fallback share budget and keep prompt`() = runBlocking {
         val prompt = listOf(UIMessage.system("stable system"), UIMessage.user("question"))
         val logical = LogicalPrompt.fromMessages(prompt)
-        val session = conversationPromptCacheKey("assistant", "conversation")
+        val session = conversationSessionId("assistant", "conversation")
         val budget = GenerationAttemptBudget(3, 120_000)
         val requests = mutableListOf<Triple<Model, List<UIMessage>, TextGenerationParams>>()
         val result = runWithChatRoutes(models, budget, ChatRouteCooldowns(), { false }) { model ->
@@ -114,7 +123,7 @@ class ChatFailoverTest {
             }
             provider.generateTextWithModelTransport(
                 model.findProvider(providers)!!.forChatSession(session), prompt,
-                TextGenerationParams(model = model, logicalPrompt = logical, promptCacheKey = session),
+                TextGenerationParams(model = model, logicalPrompt = logical),
                 retryPolicy = RetryPolicy(1, 120_000, maxAttempts = 2), attemptBudget = budget,
             )
         }
@@ -123,7 +132,6 @@ class ChatFailoverTest {
         requests.forEach { (_, messages, params) ->
             assertEquals(prompt, messages)
             assertEquals(logical, params.logicalPrompt)
-            assertEquals(session, params.promptCacheKey)
         }
     }
 

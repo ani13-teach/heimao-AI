@@ -107,7 +107,6 @@ import me.rerere.rikkahub.data.model.GenerationMessageSnapshot
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.commitGenerationMessages
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.data.model.memoryMode
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.localFileUrls
 import me.rerere.rikkahub.data.model.replaceRegexes
@@ -866,6 +865,8 @@ class ChatService(
                 session.awaitInitialized()
                 requireConversationAvailable(conversationId)
                 val conversation = session.state.value
+                val assistant = settingsStore.settingsFlow.first().getAssistantById(conversation.assistantId)
+                check(assistant?.enableChatImages == true) { context.getString(R.string.assistant_page_chat_images_disabled) }
                 val tools = conversation.currentMessages.flatMap { it.getTools() }
                 val original = tools.singleOrNull { it.toolCallId == toolCallId && it.canRetryChatImage() }
                     ?: return@launchGenerationJob
@@ -1153,10 +1154,6 @@ class ChatService(
         val useExternalWebSearch = shouldUseExternalWebSearch(assistant, model)
 
         runCatching {
-            assistant.memoryMode.requireSupportedModel(model) {
-                context.getString(R.string.assistant_page_layered_memory_tool_required)
-            }
-
             // reset suggestions
             updateConversationState(conversationId) { it.copy(chatSuggestions = emptyList()) }
 
@@ -1263,7 +1260,6 @@ class ChatService(
                     ?.let { listOf(summaryContextMessage(it)) }
                     .orEmpty(),
                 assistant = assistant,
-                memorySnapshotKey = conversationId.toString(),
                 conversationSystemPrompt = conversation.customSystemPrompt,
                 conversationModeInjectionIds = conversation.modeInjectionIds,
                 workspaceId = assistant.workspaceId?.toString(),
@@ -1323,6 +1319,7 @@ class ChatService(
                                 description = tool.description ?: "",
                                 parameters = { tool.inputSchema },
                                 needsApproval = { tool.needsApproval },
+                                deferToCodemode = !tool.needsApproval,
                                 execute = {
                                     mcpManager.callTool(serverId, tool.name, it.jsonObject)
                                 },

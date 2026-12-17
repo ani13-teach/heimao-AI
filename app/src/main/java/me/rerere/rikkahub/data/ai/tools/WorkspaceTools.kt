@@ -23,13 +23,6 @@ import me.rerere.rikkahub.data.workspace.AssistantWorkspaceAccessGate
 import me.rerere.rikkahub.data.workspace.WorkspaceAptPlanService
 import me.rerere.rikkahub.data.workspace.WorkspaceAptRequest
 import me.rerere.rikkahub.data.workspace.MAX_WORKSPACE_SHELL_COMMAND_CHARS
-import me.rerere.rikkahub.data.workspace.WorkspaceAuditInvocation
-import me.rerere.rikkahub.data.workspace.WorkspaceAuditSuccess
-import me.rerere.rikkahub.data.workspace.WORKSPACE_AUDIT_RESULT_FAILURE
-import me.rerere.rikkahub.data.workspace.WORKSPACE_AUDIT_RESULT_SUCCESS
-import me.rerere.rikkahub.data.workspace.WORKSPACE_AUDIT_SHELL_TARGET
-import me.rerere.rikkahub.data.workspace.runWorkspaceAudit
-import me.rerere.rikkahub.data.workspace.summarizeWorkspaceShellCommand
 import me.rerere.rikkahub.utils.generateUnifiedDiff
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceManager
@@ -58,9 +51,9 @@ suspend fun createWorkspaceTools(
     val shellCwd = normalizeAiWorkspaceCwd(cwd)
 
     return listOf(
-        createReadFileTool(workspaceId, workspaceRepository, assistantId, conversationId, shellCwd, accessGate),
-        createWriteFileTool(workspaceId, workspaceRepository, assistantId, conversationId, shellCwd, accessGate),
-        createEditFileTool(workspaceId, workspaceRepository, assistantId, conversationId, shellCwd, accessGate),
+        createReadFileTool(workspaceId, workspaceRepository, assistantId, conversationId, accessGate),
+        createWriteFileTool(workspaceId, workspaceRepository, assistantId, conversationId, accessGate),
+        createEditFileTool(workspaceId, workspaceRepository, assistantId, conversationId, accessGate),
         createShellTool(
             workspaceId = workspaceId,
             workspaceRepository = workspaceRepository,
@@ -69,6 +62,8 @@ suspend fun createWorkspaceTools(
             conversationId = conversationId,
             accessGate = accessGate,
         ),
+    ) + createWorkspaceRuntimeTools(
+        workspaceId, workspaceRepository, assistantId, conversationId, shellCwd, accessGate,
     )
 }
 
@@ -79,48 +74,83 @@ private val IMAGE_EXTENSIONS = setOf(
 private fun String.isImagePath(): Boolean =
     substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS
 
+internal fun workspaceReadFileParameters(): InputSchema.Obj = InputSchema.Obj(
+    properties = buildJsonObject {
+        putPathProperty()
+        put("offset", buildJsonObject {
+            put("type", "integer")
+            put("minimum", 0)
+            put("description", "Zero-based UTF-16 character offset for text; defaults to 0. Use the returned nextOffset.")
+        })
+        put("limit", buildJsonObject {
+            put("type", "integer")
+            put("minimum", 1)
+            put("maximum", WORKSPACE_READ_PAGE_MAX_CHARS)
+            put("description", "Text characters per page, 1..12000; defaults to 12000. Larger values are capped at 12000; follow nextOffset while hasMore is true. Ignored for images.")
+        })
+    },
+    required = listOf("path"),
+)
+
+internal fun workspaceWriteFileParameters(): InputSchema.Obj = InputSchema.Obj(
+    properties = buildJsonObject {
+        putPathProperty()
+        put("text", buildJsonObject {
+            put("type", "string")
+            put("description", "UTF-8 text content to write. Use text; content is accepted as an alias.")
+        })
+        put("overwrite", buildJsonObject {
+            put("type", "boolean")
+            put("description", "Whether to overwrite an existing file. Defaults to true.")
+        })
+    },
+    required = listOf("path", "text"),
+)
+
+internal fun workspaceEditFileParameters(): InputSchema.Obj = InputSchema.Obj(
+    properties = buildJsonObject {
+        putPathProperty()
+        put("old_text", buildJsonObject {
+            put("type", "string")
+            put("description", "Exact text to replace")
+        })
+        put("new_text", buildJsonObject {
+            put("type", "string")
+            put("description", "Replacement text")
+        })
+        put("replace_all", buildJsonObject {
+            put("type", "boolean")
+            put("description", "Whether to replace every occurrence. Defaults to false.")
+        })
+    },
+    required = listOf("path", "old_text", "new_text"),
+)
+
 private fun createReadFileTool(
     workspaceId: String,
     workspaceRepository: WorkspaceRepository,
     assistantId: String,
     conversationId: String,
-    auditCwd: String,
     accessGate: AssistantWorkspaceAccessGate,
 ) = Tool(
     name = "workspace_read_file",
+    deferToCodemode = !WORKSPACE_TOOL_REQUIRES_APPROVAL,
     supportsParallelCalls = true,
     description = """
         Read a file from the current conversation's workspace. Paths must be absolute and remain under /workspace.
-        Supports UTF-8 text files and image files (png, jpg, jpeg, gif, webp, bmp, svg, heic, heif, avif, ico).
+        Supports UTF-8 text and image files. Text is paged by zero-based UTF-16 character offset; defaults to 12000 characters. Larger limits are capped at 12000.
+        Use nextOffset while hasMore is true. Inside codemode, start with limit=1000 and return one page with offset, nextOffset and hasMore.
+        If codemode truncates output, retry the same offset with a smaller limit or a larger max_output_tokens budget before advancing.
+        Large files do not need to fit in memory. Use workspace_preview_csv for CSV header, record count and sample rows.
     """.trimIndent().replace("\n", " "),
-    parameters = {
-        InputSchema.Obj(
-            properties = buildJsonObject {
-                putPathProperty()
-            },
-            required = listOf("path"),
-        )
-    },
+    parameters = ::workspaceReadFileParameters,
     needsApproval = { WORKSPACE_TOOL_REQUIRES_APPROVAL },
     execute = { input ->
         accessGate.withWorkspaceReadAccess(assistantId, conversationId, workspaceId) {
             val params = input.jsonObject
-        val rawPath = params.string("path").orEmpty()
-        runWorkspaceAudit(
-            invocation = WorkspaceAuditInvocation(
-                workspaceId = workspaceId,
-                assistantId = assistantId,
-                conversationId = conversationId,
-                operation = "read",
-                target = rawPath,
-                cwd = auditCwd,
-            ),
-            record = workspaceRepository::recordWorkspaceAudit,
-        ) {
             val path = normalizeAiWorkspacePath(params.string("path") ?: error("path is required"))
-            val buffer = workspaceRepository.readWorkspaceBuffer(workspaceId, path)
-            val bytes = buffer.size().toLong()
             val parts = if (path.absolute.isImagePath()) {
+                val buffer = workspaceRepository.readWorkspaceBuffer(workspaceId, path)
                 val filesManager = getKoin().get<FilesManager>()
                 val uris = filesManager.createChatFilesByByteArrays(listOf(buffer.toByteArray()))
                 listOf(
@@ -133,18 +163,22 @@ private fun createReadFileTool(
                     ),
                 )
             } else {
-                val text = buffer.toString(Charsets.UTF_8.name())
+                val offset = params["offset"]?.jsonPrimitive?.content?.toLongOrNull() ?: if ("offset" in params) error("offset must be a non-negative integer") else 0L
+                val limit = params["limit"]?.jsonPrimitive?.content?.toIntOrNull() ?: if ("limit" in params) error("limit must be an integer in 1..12000") else WORKSPACE_READ_PAGE_MAX_CHARS
+                val page = workspaceRepository.readTextPage(workspaceId, path.relative, offset, limit)
                 listOf(
                     UIMessagePart.Text(
                         buildJsonObject {
                             put("path", path.absolute)
-                            put("text", text)
+                            put("text", page.text)
+                            put("offset", page.offset)
+                            put("nextOffset", page.nextOffset)
+                            put("hasMore", page.hasMore)
                         }.toString()
                     )
                 )
             }
-            WorkspaceAuditSuccess(value = parts, bytes = bytes)
-        }
+            parts
         }
     },
 )
@@ -154,55 +188,23 @@ private fun createWriteFileTool(
     workspaceRepository: WorkspaceRepository,
     assistantId: String,
     conversationId: String,
-    auditCwd: String,
     accessGate: AssistantWorkspaceAccessGate,
 ) = Tool(
     name = "workspace_write_file",
+    deferToCodemode = !WORKSPACE_TOOL_REQUIRES_APPROVAL,
     description = """
-        Write a UTF-8 text file in the current conversation's workspace. Paths must be absolute and remain under /workspace.
+        Write a UTF-8 text file in the current conversation's workspace. Supply path and text; content is accepted as an alias for text. Paths must be absolute and remain under /workspace.
     """.trimIndent().replace("\n", " "),
-    parameters = {
-        InputSchema.Obj(
-            properties = buildJsonObject {
-                putPathProperty()
-                put("text", buildJsonObject {
-                    put("type", "string")
-                    put("description", "UTF-8 text content to write")
-                })
-                put("overwrite", buildJsonObject {
-                    put("type", "boolean")
-                    put("description", "Whether to overwrite an existing file. Defaults to true.")
-                })
-            },
-            required = listOf("path", "text"),
-        )
-    },
+    parameters = ::workspaceWriteFileParameters,
     needsApproval = { WORKSPACE_TOOL_REQUIRES_APPROVAL },
     execute = { input ->
         accessGate.withWorkspaceAccess(assistantId, conversationId, workspaceId) {
             val params = input.jsonObject
-        val rawPath = params.string("path").orEmpty()
-        val overwrite = params.boolean("overwrite", default = true)
-        runWorkspaceAudit(
-            invocation = WorkspaceAuditInvocation(
-                workspaceId = workspaceId,
-                assistantId = assistantId,
-                conversationId = conversationId,
-                operation = "write",
-                target = rawPath,
-                cwd = auditCwd,
-            ),
-            record = workspaceRepository::recordWorkspaceAudit,
-        ) {
+            val overwrite = params.boolean("overwrite", default = true)
             val path = normalizeAiWorkspacePath(params.string("path") ?: error("path is required"))
             val text = params.string("text") ?: error("text is required")
             val entry = workspaceRepository.writeTextInWorkspace(workspaceId, path, text, overwrite)
-            WorkspaceAuditSuccess(
-                value = listOf(UIMessagePart.Text(entry.toJson().toString())),
-                bytes = text.toByteArray(Charsets.UTF_8).size.toLong(),
-                details = buildJsonObject { put("overwrite", overwrite) }.toString(),
-            )
-        }
+            listOf(UIMessagePart.Text(entry.toJson().toString(), metadata = buildJsonObject { put("workspace_id", workspaceId); put("workspace_path", entry.path) }))
         }
     },
 )
@@ -212,52 +214,21 @@ private fun createEditFileTool(
     workspaceRepository: WorkspaceRepository,
     assistantId: String,
     conversationId: String,
-    auditCwd: String,
     accessGate: AssistantWorkspaceAccessGate,
 ) = Tool(
     name = "workspace_edit_file",
+    deferToCodemode = !WORKSPACE_TOOL_REQUIRES_APPROVAL,
     description = """
         Edit a UTF-8 text file in the current conversation's workspace. Paths must be absolute and remain under /workspace.
-        Provide old_text and new_text. By default old_text must occur exactly once; set replace_all=true to replace every occurrence.
+        Provide old_text and new_text. Aliases oldText, newText and replaceAll are accepted. By default old_text must occur exactly once; set replace_all=true to replace every occurrence.
         If no exact match is found, whitespace-tolerant line matching is attempted automatically.
     """.trimIndent().replace("\n", " "),
-    parameters = {
-        InputSchema.Obj(
-            properties = buildJsonObject {
-                putPathProperty()
-                put("old_text", buildJsonObject {
-                    put("type", "string")
-                    put("description", "Exact text to replace")
-                })
-                put("new_text", buildJsonObject {
-                    put("type", "string")
-                    put("description", "Replacement text")
-                })
-                put("replace_all", buildJsonObject {
-                    put("type", "boolean")
-                    put("description", "Whether to replace every occurrence. Defaults to false.")
-                })
-            },
-            required = listOf("path", "old_text", "new_text"),
-        )
-    },
+    parameters = ::workspaceEditFileParameters,
     needsApproval = { WORKSPACE_TOOL_REQUIRES_APPROVAL },
     execute = { input ->
         accessGate.withWorkspaceAccess(assistantId, conversationId, workspaceId) {
             val params = input.jsonObject
-        val rawPath = params.string("path").orEmpty()
-        val replaceAll = params.boolean("replace_all", default = false)
-        runWorkspaceAudit(
-            invocation = WorkspaceAuditInvocation(
-                workspaceId = workspaceId,
-                assistantId = assistantId,
-                conversationId = conversationId,
-                operation = "edit",
-                target = rawPath,
-                cwd = auditCwd,
-            ),
-            record = workspaceRepository::recordWorkspaceAudit,
-        ) {
+            val replaceAll = params.boolean("replace_all", default = false)
             val path = normalizeAiWorkspacePath(params.string("path") ?: error("path is required"))
             val oldText = params.string("old_text") ?: error("old_text is required")
             val newText = params.string("new_text") ?: error("new_text is required")
@@ -276,26 +247,22 @@ private fun createEditFileTool(
                 overwrite = true,
             )
             val diff = generateUnifiedDiff(original, result.updated, entry.path)
-            WorkspaceAuditSuccess(
-                value = listOf(
-                    UIMessagePart.Text(
-                        text = buildJsonObject {
-                            put("path", entry.path)
-                            put("replacements", result.replacements)
-                            if (result.strategy != ExactReplacer.name) put("matchStrategy", result.strategy)
-                            put("sizeBytes", entry.sizeBytes)
-                            put("updatedAt", entry.updatedAt)
-                        }.toString(),
-                        metadata = diff?.let { value -> DiffMetadata(diff = value).toMetadata() },
-                    )
-                ),
-                bytes = entry.sizeBytes,
-                details = buildJsonObject {
-                    put("replacements", result.replacements)
-                    put("replaceAll", replaceAll)
-                }.toString(),
+            listOf(
+                UIMessagePart.Text(
+                    text = buildJsonObject {
+                        put("path", entry.path)
+                        put("replacements", result.replacements)
+                        if (result.strategy != ExactReplacer.name) put("matchStrategy", result.strategy)
+                        put("sizeBytes", entry.sizeBytes)
+                        put("updatedAt", entry.updatedAt)
+                    }.toString(),
+                    metadata = buildJsonObject {
+                        diff?.let { value -> DiffMetadata(diff = value).toMetadata().forEach { (key, element) -> put(key, element) } }
+                        put("workspace_id", workspaceId)
+                        put("workspace_path", entry.path)
+                    },
+                )
             )
-        }
         }
     },
 )
@@ -303,7 +270,11 @@ private fun createEditFileTool(
 internal fun workspaceShellDescription(defaultCwd: String = ""): String = buildString {
     append("Run a shell command in the current workspace. ")
     append("The working directory is always /workspace or one of its subdirectories. ")
-    append("Supports common file and text commands, Python, pipelines, redirection and command combinations. ")
+    append("Supports common file and text commands, Python, pipelines, redirection (<, >, >>) and command combinations (&&, ;). ")
+    append("Shell loops, heredoc, wildcard expansion, command substitution, user variables and stderr redirection (2>) are unsupported. ")
+    append("Use workspace_search for cross-file literal/regex search (all directories by default; optional excludeDirs and extensions). Prefer workspace_csv, workspace_json and workspace_text for routine file processing; use workspace_python for complex analysis and multiline code. Use workspace_list_files to get exact file paths. ")
+    append("Use python3 -m pip list and python3 -m pip install PACKAGE[==VERSION] for online third-party Python dependencies, shared across all workspaces and retained across app upgrades. Only compatible wheels are supported. ")
+    append("stdout and stderr are returned separately; avoid /dev/null redirection. ")
     append("This portable command runner is not a complete Bash or Linux distribution; apt and system package installation are unavailable. ")
     append("The workspace does not mount or expose /skills, /upload, /tool_outputs, /proc, /sys, or external app directories. ")
     if (defaultCwd.isNotBlank()) {
@@ -354,6 +325,7 @@ private fun createShellTool(
     accessGate: AssistantWorkspaceAccessGate,
 ) = Tool(
     name = "workspace_shell",
+    deferToCodemode = !WORKSPACE_TOOL_REQUIRES_APPROVAL,
     description = workspaceShellDescription(defaultCwd),
     parameters = {
         InputSchema.Obj(
@@ -365,60 +337,21 @@ private fun createShellTool(
     execute = { input ->
         accessGate.withWorkspaceAccess(assistantId, conversationId, workspaceId) {
             val params = input.jsonObject
-        val rawCommand = params.string("command").orEmpty()
-        val rawCwd = params.string("cwd") ?: defaultCwd
-        val auditCwd = runCatching { normalizeAiWorkspaceCwd(rawCwd) }.getOrDefault("")
-        val shellAudit = summarizeWorkspaceShellCommand(rawCommand)
-        runWorkspaceAudit(
-            invocation = WorkspaceAuditInvocation(
-                workspaceId = workspaceId,
-                assistantId = assistantId,
-                conversationId = conversationId,
-                operation = "shell",
-                target = WORKSPACE_AUDIT_SHELL_TARGET,
-                cwd = auditCwd,
-                shell = shellAudit,
-            ),
-            record = workspaceRepository::recordWorkspaceAudit,
-        ) {
             val command = validateWorkspaceShellCommand(
                 params.string("command") ?: error("command is required")
             )
-            val cwd = normalizeAiWorkspaceCwd(rawCwd)
+            val cwd = normalizeAiWorkspaceCwd(params.string("cwd") ?: defaultCwd)
             val timeoutMillis = params.string("timeout")?.toLongOrNull()
                 ?.coerceIn(1L, SHELL_TIMEOUT_MAX_SECONDS)
                 ?.times(1_000L)
                 ?: WorkspaceManager.DEFAULT_COMMAND_TIMEOUT_MS
             val result = workspaceRepository.executeAiPackageCommand(workspaceId, command, cwd, timeoutMillis)
-            val outputBytes = (
-                result.stdout.toByteArray(Charsets.UTF_8).size +
-                    result.stderr.toByteArray(Charsets.UTF_8).size
-                ).toLong()
-            WorkspaceAuditSuccess(
-                value = listOf(
-                    UIMessagePart.Text(
-                        buildJsonObject {
-                            put("exitCode", result.exitCode)
-                            put("stdout", result.stdout)
-                            put("stderr", result.stderr)
-                            put("timedOut", result.timedOut)
-                            if (result.truncated) put("truncated", true)
-                        }.toString()
-                    )
-                ),
-                result = if (result.exitCode == 0 && !result.timedOut) {
-                    WORKSPACE_AUDIT_RESULT_SUCCESS
-                } else {
-                    WORKSPACE_AUDIT_RESULT_FAILURE
-                },
-                exitCode = result.exitCode,
-                timedOut = result.timedOut,
-                bytes = outputBytes,
-                details = buildJsonObject {
-                    if (result.truncated) put("truncated", true)
-                }.toString(),
+            listOf(
+                UIMessagePart.Text(
+                    result.toWorkspaceJson().toString(),
+                    metadata = buildJsonObject { put("workspace_id", workspaceId) },
+                )
             )
-        }
         }
     },
 )

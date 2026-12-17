@@ -15,6 +15,24 @@ data class CacheAssistantContext(
 )
 
 @Serializable
+data class CacheToolParameter(
+    val name: String,
+    val type: String?,
+    val required: Boolean,
+    val descriptionPresent: Boolean,
+    val allowedValueCount: Int? = null,
+)
+
+@Serializable
+data class CacheToolSchemaEvidence(
+    val parameterCount: Int,
+    val requiredCount: Int,
+    val undefinedRequiredCount: Int,
+    val parameters: List<CacheToolParameter>,
+    val truncated: Boolean = false,
+)
+
+@Serializable
 data class CacheToolEntry(
     val path: String,
     val kind: String,
@@ -28,6 +46,7 @@ data class CacheToolEntry(
     val callGroupId: String? = null,
     val resultAvailable: Boolean? = null,
     val approvalStatus: String? = null,
+    val parameterSchema: CacheToolSchemaEvidence? = null,
 )
 
 @Serializable
@@ -37,6 +56,7 @@ data class CacheResponseToolCall(
     val inputBytes: Long,
     val complete: Boolean,
     val serverSide: Boolean = false,
+    val wireSequences: List<Int> = emptyList(),
 )
 
 @Serializable
@@ -104,7 +124,22 @@ internal fun captureCacheTools(
             ?: value.keys.singleOrNull()
         definitions += CacheToolFingerprint(
             CacheToolEntry(path, "DEFINITION", name?.let(safe), payloadBytes = value.toString().toByteArray(Charsets.UTF_8).size,
-                supportsParallelCalls = params.tools.find { it.name == name }?.supportsParallelCalls),
+                supportsParallelCalls = params.tools.find { it.name == name }?.supportsParallelCalls,
+                parameterSchema = ((function["parameters"] ?: function["input_schema"]) as? JsonObject)?.let { schema ->
+                    val properties = (schema["properties"] as? JsonObject).orEmpty()
+                    val required = (schema["required"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
+                    val types = setOf("string", "number", "integer", "boolean", "object", "array", "null")
+                    CacheToolSchemaEvidence(properties.size, required.size, required.count { it !in properties },
+                        properties.entries.take(128).map { (field, value) ->
+                            val rule = value as? JsonObject
+                            val type = rule?.get("type")
+                            val labels = if (type is JsonArray) type.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                                else listOfNotNull((type as? JsonPrimitive)?.contentOrNull)
+                            CacheToolParameter(safe(field).take(120), labels.filter { it in types }.joinToString(" / ").ifEmpty { null },
+                                field in required, (rule?.get("description") as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true,
+                                (rule?.get("enum") as? JsonArray)?.size)
+                        }, properties.size > 128)
+                }),
             tracker.digest(value.toString()), path,
         )
     }
@@ -230,7 +265,7 @@ internal fun captureCacheTools(
 }
 
 internal class CacheResponseToolCapture(private val safe: (String) -> String) {
-    private data class Call(var name: String = "", var bytes: Long = 0, var complete: Boolean = false, val server: Boolean = false)
+    private data class Call(var name: String = "", var bytes: Long = 0, var complete: Boolean = false, val server: Boolean = false, var wireSequences: List<Int> = emptyList())
     private val calls = linkedMapOf<String, Call>()
     private var truncated = false
 
@@ -243,7 +278,11 @@ internal class CacheResponseToolCapture(private val safe: (String) -> String) {
     fun chunks(chunks: Iterable<StreamChunk>) {
         chunks.forEach { chunk ->
             when (chunk) {
-                is StreamChunk.ToolCallStart -> call(chunk.id)?.let { it.name = chunk.toolName.take(500) }
+                is StreamChunk.ToolCallStart -> call(chunk.id)?.let {
+                    it.name = chunk.toolName.take(500)
+                    it.wireSequences = (chunk.metadata?.get("google_tool_wire_sequences") as? JsonArray)
+                        .orEmpty().mapNotNull { value -> (value as? JsonPrimitive)?.intOrNull }
+                }
                 is StreamChunk.ToolCallDelta -> call(chunk.id)?.let {
                     it.name = (it.name + chunk.toolNameDelta).take(500)
                     it.bytes += chunk.inputDelta.toByteArray(Charsets.UTF_8).size
@@ -280,7 +319,7 @@ internal class CacheResponseToolCapture(private val safe: (String) -> String) {
     }
 
     fun finish(trace: CacheToolTrace): CacheToolTrace = trace.copy(
-        responseCalls = calls.map { (id, value) -> CacheResponseToolCall(safe(id), safe(value.name), value.bytes, value.complete, value.server) },
+        responseCalls = calls.map { (id, value) -> CacheResponseToolCall(safe(id), safe(value.name), value.bytes, value.complete, value.server, value.wireSequences) },
         responseCallCount = calls.size,
         truncated = trace.truncated || truncated,
     )

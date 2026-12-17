@@ -130,6 +130,20 @@ private fun AssistantLocalToolContent(
         CardGroup {
             item(
                 headlineContent = {
+                    Text(stringResource(R.string.assistant_page_chat_images_title))
+                },
+                supportingContent = {
+                    Text(stringResource(R.string.assistant_page_chat_images_desc))
+                },
+                trailingContent = {
+                    Switch(
+                        checked = assistant.enableChatImages,
+                        onCheckedChange = { onUpdate(assistant.copy(enableChatImages = it)) }
+                    )
+                }
+            )
+            item(
+                headlineContent = {
                     Text(stringResource(R.string.assistant_page_local_tools_javascript_engine_title))
                 },
                 supportingContent = {

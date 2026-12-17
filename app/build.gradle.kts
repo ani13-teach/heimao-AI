@@ -1,6 +1,4 @@
 import com.android.build.api.dsl.Packaging
-import com.chaquo.python.TaskBuilder.ReqsAssetsTask
-import com.chaquo.python.TaskBuilder.ReqsTask
 import com.chaquo.python.internal.Common
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
@@ -50,8 +48,8 @@ android {
         applicationId = "me.rerere.rikkahub"
         minSdk = 26
         targetSdk = 37
-        versionCode = 214
-        versionName = "2.4.46"
+        versionCode = 273
+        versionName = "2.4.105"
         buildConfigField("String", "PYTHON_VERSION", "\"$pythonRuntimeVersion\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -159,35 +157,6 @@ chaquopy {
             pip = true
             stdlib = true
         }
-        pip {
-            options("--index-url", "https://pypi.tuna.tsinghua.edu.cn/simple",
-                "--extra-index-url", "https://chaquo.com/pypi-13.1",
-                "--retries", "0", "--timeout", "45", "--only-binary", ":all:")
-            install("-r", "requirements.txt")
-        }
-    }
-}
-
-// Chaquopy 17.1.0 has no requirements exclusion DSL. Keep its installation intact
-// and filter a separate copy before ZIP creation and build.json asset hashing.
-afterEvaluate {
-    tasks.withType<ReqsAssetsTask>().toList().forEach { assetsTask ->
-        val variant = assetsTask.name.removePrefix("generate").removeSuffix("PythonRequirementsAssets")
-        val installed = tasks.named<ReqsTask>("install${variant}PythonRequirements")
-        val prunedDirectory = layout.buildDirectory.dir("python/prunedRequirements/${variant.lowercase()}")
-        val pruned = tasks.register<Sync>("prune${variant}PythonRequirements") {
-            from(installed.flatMap { it.outputDir })
-            into(prunedDirectory)
-            includeEmptyDirs = false
-            exclude(
-                "*/numpy/**/tests/**",
-                "*/pandas/tests/**",
-                "*/matplotlib/tests/**",
-                "*/mpl_toolkits/**/tests/**",
-            )
-        }
-        assetsTask.inputDir.set(prunedDirectory)
-        assetsTask.dependsOn(pruned)
     }
 }
 
@@ -279,6 +248,7 @@ dependencies {
 
     // java-diff-utils (unified diff)
     implementation(libs.diffutils)
+    implementation(libs.re2j)
 
     // coil
     implementation(libs.coil.compose)

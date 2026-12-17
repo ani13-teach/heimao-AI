@@ -36,3 +36,16 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
         # List libraries link to the target library
         android
         log)
+
+add_library(codemode SHARED
+        codemode.cpp
+        quickjs/quickjs.c
+        quickjs/dtoa.c
+        quickjs/libregexp.c
+        quickjs/libunicode.c)
+set_target_properties(codemode PROPERTIES
+        C_STANDARD 11 CXX_STANDARD 17
+        C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
+target_compile_definitions(codemode PRIVATE _GNU_SOURCE)
+target_link_options(codemode PRIVATE "-Wl,-Bsymbolic" "-Wl,-z,max-page-size=16384")
+target_link_libraries(codemode m)

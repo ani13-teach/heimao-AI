@@ -52,7 +52,6 @@ import me.rerere.rikkahub.data.datastore.DEFAULT_AUTO_MODEL_ID
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.validateContextCompressionSettings
-import me.rerere.rikkahub.data.datastore.chatModelProviders
 import me.rerere.rikkahub.ui.components.ai.ModelChainSettingItem
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.theme.CustomColors
@@ -115,20 +114,6 @@ private fun ModelSettingsPage(settings: Settings, vm: SettingVM, contentPadding:
         contentPadding = contentPadding + PaddingValues(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item {
-            ModelChainSettingItem(
-                title = stringResource(R.string.setting_model_page_chat_model),
-                description = stringResource(R.string.setting_model_page_chat_model_desc),
-                primaryModelId = settings.chatModelId,
-                fallbackModelIds = emptyList(),
-                providers = settings.chatModelProviders(),
-                singleModel = true,
-                onSave = { primary, _ ->
-                    if (primary != null) vm.updateSettings(settings.copy(chatModelId = primary))
-                },
-            )
-        }
-        item { ChatFailoverSettingItem(settings, vm) }
         item { ImageModelSettingItem(settings, vm) }
         item {
             ModelChainSettingItem(
@@ -201,42 +186,6 @@ private fun ModelSettingsPage(settings: Settings, vm: SettingVM, contentPadding:
             )
         }
         item { ContextCompressionSettingItem(settings = settings, vm = vm) }
-    }
-}
-
-@Composable
-private fun ChatFailoverSettingItem(settings: Settings, vm: SettingVM) {
-    var configuredModel by rememberSaveable { mutableStateOf(settings.chatModelId.toString()) }
-    val primary = runCatching { kotlin.uuid.Uuid.parse(configuredModel) }.getOrDefault(settings.chatModelId)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Card(colors = CustomColors.cardColorsOnSurfaceContainer) {
-            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("聊天备用线路", style = MaterialTheme.typography.titleSmall)
-                    Text(if (settings.chatFailoverEnabled) "已开启" else "已关闭", style = MaterialTheme.typography.bodySmall)
-                }
-                Switch(
-                    checked = settings.chatFailoverEnabled,
-                    onCheckedChange = { vm.updateSettings(settings.copy(chatFailoverEnabled = it)) },
-                )
-            }
-        }
-        ModelChainSettingItem(
-            title = "备用线路配置",
-            description = "按主模型分别保存，可调整供应商顺序；失败线路暂时跳过 60 秒。关闭开关后保留配置。",
-            primaryModelId = primary,
-            fallbackModelIds = settings.chatFallbackModelIds[primary].orEmpty(),
-            providers = settings.providers,
-            chatRouteFallbacks = settings.chatFallbackModelIds,
-            onSave = { selected, fallbacks ->
-                if (selected != null) {
-                    configuredModel = selected.toString()
-                    vm.updateSettings(settings.copy(
-                        chatFallbackModelIds = settings.chatFallbackModelIds + (selected to fallbacks),
-                    ))
-                }
-            },
-        )
     }
 }
 

@@ -8,6 +8,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonElement
 import kotlin.time.TimeSource
+import kotlin.time.TimeMark
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
@@ -160,7 +161,7 @@ suspend fun <T : ProviderSetting> Provider<T>.generateTextWithModelTransport(
             partialMessages = retryBase
             onUpdateMessages(retryBase)
         },
-        attempt = {
+        attempt = { onContent ->
             val streamChunkHandler = StreamChunkHandler(params.model, continueLastText = requestSuffix.isNotEmpty())
             var attemptMessages = retryBase
             val attemptParams = nextAttemptParams().let { next ->
@@ -169,11 +170,16 @@ suspend fun <T : ProviderSetting> Provider<T>.generateTextWithModelTransport(
                 })
             }
             var finished = false
+            var contentStarted = false
             try {
                 streamText(providerSetting, messages + requestSuffix, attemptParams).collect { chunk ->
                     if (chunk is StreamChunk.Finish) finished = true
                     attemptMessages = streamChunkHandler.handle(attemptMessages, chunk)
                     partialMessages = attemptMessages
+                    if (!contentStarted && attemptMessages.hasGeneratedContentSince(retryBase)) {
+                        contentStarted = true
+                        onContent()
+                    }
                     onUpdateMessages(attemptMessages)
                 }
                 if (!finished) throw IOException("response stream ended before completion")
@@ -198,14 +204,19 @@ private suspend fun withRetries(
     attemptBase: () -> List<UIMessage> = { responseMessages },
     onRetryStatus: (suspend (RetryStatus) -> Unit)?,
     onDiscardAttempt: suspend () -> Unit,
-    attempt: suspend () -> List<UIMessage>,
+    attempt: suspend (onContent: suspend () -> Unit) -> List<UIMessage>,
 ): List<UIMessage> {
-    val startedAt = TimeSource.Monotonic.markNow()
+    var firstFailureAt: TimeMark? = null
     var attemptIndex = 1
 
-    // 等待提示发出去就必须收回：成功走 Recovered，失败和取消走 finally 里的 Stopped。
-    // 漏收一次，调用方就会一直挂着那条提示，下一次生成时又把它当当前状态显示出来。
+    // 重试收到新内容就收回等待提示；失败和取消由 finally 收尾。
     var waitingNoticeOutstanding = false
+    suspend fun reportRecovery() {
+        if (waitingNoticeOutstanding) {
+            waitingNoticeOutstanding = false
+            onRetryStatus?.invoke(RetryStatus.Recovered)
+        }
+    }
 
     try {
         while (true) {
@@ -213,7 +224,7 @@ private suspend fun withRetries(
             var produced: List<UIMessage>? = null
             var failure: Throwable? = null
             try {
-                produced = attempt()
+                produced = attempt { reportRecovery() }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 failure = error
@@ -221,18 +232,17 @@ private suspend fun withRetries(
 
             val result = produced
             if (result != null && result.hasGeneratedContentSince(base)) {
-                if (attemptIndex > 1) {
-                    waitingNoticeOutstanding = false
-                    onRetryStatus?.invoke(RetryStatus.Recovered)
-                }
+                reportRecovery()
                 return result
             }
 
             // 失败的尝试没有异常可用时，用一个空回复异常走同一套重试判断
             val cause = failure ?: IOException("empty response")
+            val failureStartedAt = firstFailureAt ?: TimeSource.Monotonic.markNow().also { firstFailureAt = it }
+            budget?.recordFailure()
             val delayMillis = policy?.delayBeforeRetry(
                 failedAttempt = attemptIndex,
-                elapsedMillis = startedAt.elapsedNow().inWholeMilliseconds,
+                elapsedMillis = failureStartedAt.elapsedNow().inWholeMilliseconds,
                 error = cause,
             )
             if (delayMillis == null || !retryAllowed() || budget?.canAttemptAfter(delayMillis) == false) {
@@ -303,14 +313,16 @@ data class TextGenerationParams(
     val customBody: List<CustomBody> = emptyList(),
     /** Logical prompt supplied by the request builder; omitted from serialization. */
     @Transient val logicalPrompt: LogicalPrompt? = null,
-    /** Opaque conversation identity; never serialized as an internal API field. */
-    @Transient val promptCacheKey: String? = null,
     @Transient val onPromptCacheSnapshot: ((PromptCacheSnapshot) -> Unit)? = null,
     @Transient val cacheDiagnostics: CacheRequestDiagnostics? = null,
     @Transient val cacheAssistantContext: CacheAssistantContext? = null,
     /** Compared in memory only; never copied into request records or HTTP bodies. */
     @Transient val cacheAssistantSettingsSource: String? = null,
     @Transient val cacheAttempt: Int = 1,
+    /** Enforced after custom request fields; used for the final answer after tool correction fails. */
+    @Transient val allowToolCalls: Boolean = true,
+    /** Opaque identity shared by requests in the same conversation. */
+    @Transient val openAiSessionId: String? = null,
 )
 
 @Serializable

@@ -55,7 +55,8 @@ class ClaudeCachePrefixDiagnosticsTest {
         assertEquals(false, result.policy.cacheControlLimitExceeded)
         assertTrue(result.comparison.cacheBoundaries.last().prefixBytes > 0)
         val encoded = Json.encodeToString(CacheRequestRecord.serializer(), result)
-        for (secret in listOf("private question", "private result", "private system", "private-tool-name")) {
+        assertEquals("private-tool-name", result.tools?.definitions?.single()?.name)
+        for (secret in listOf("private question", "private result", "private system")) {
             assertFalse(secret, encoded.contains(secret))
         }
     }

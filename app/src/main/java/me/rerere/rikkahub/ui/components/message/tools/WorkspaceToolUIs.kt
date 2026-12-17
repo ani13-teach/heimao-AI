@@ -344,7 +344,8 @@ object ShellToolUI : ToolUIRenderer {
             DefaultToolPreview(context = context)
             return
         }
-        val command = context.arguments.getStringContent("command").orEmpty()
+        val command = context.arguments.getStringContent("command") ?: context.arguments.getStringContent("code")
+            ?: context.arguments.getStringContent("path").orEmpty()
         val cwd = context.arguments.getStringContent("cwd")
         val stdout = content.getStringContent("stdout").orEmpty()
         val stderr = content.getStringContent("stderr").orEmpty()
@@ -369,7 +370,7 @@ object ShellToolUI : ToolUIRenderer {
             }
             HighlightCodeBlock(
                 code = if (cwd.isNullOrBlank()) command else "# cwd: $cwd\n$command",
-                language = "bash",
+                language = if (context.tool.toolName == "workspace_python") "python" else "bash",
                 modifier = Modifier.fillMaxWidth(),
             )
             if (stdout.isNotEmpty()) {

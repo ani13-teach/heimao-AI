@@ -131,6 +131,7 @@ import me.rerere.rikkahub.utils.UiState
 import me.rerere.rikkahub.utils.plus
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
+import me.rerere.rikkahub.ui.hooks.rememberReorderableList
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import kotlin.uuid.Uuid
@@ -246,7 +247,8 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
                 1 -> {
                     SettingProviderModelPage(
                         provider = provider,
-                        onEdit = onEdit
+                        onEdit = onEdit,
+                        onReorder = { order -> vm.reorderProviderModels(provider.id, order) }
                     )
                 }
             }
@@ -369,18 +371,21 @@ private fun SettingProviderConfigPage(
 @Composable
 private fun SettingProviderModelPage(
     provider: ProviderSetting,
-    onEdit: (ProviderSetting) -> Unit
+    onEdit: (ProviderSetting) -> Unit,
+    onReorder: suspend (List<Uuid>) -> Unit,
 ) {
     ModelList(
         providerSetting = provider,
-        onUpdateProvider = onEdit
+        onUpdateProvider = onEdit,
+        onReorder = onReorder,
     )
 }
 
 @Composable
 private fun ModelList(
     providerSetting: ProviderSetting,
-    onUpdateProvider: (ProviderSetting) -> Unit
+    onUpdateProvider: (ProviderSetting) -> Unit,
+    onReorder: suspend (List<Uuid>) -> Unit,
 ) {
     val providerManager = koinInject<ProviderManager>()
     val toaster = LocalToaster.current
@@ -403,8 +408,9 @@ private fun ModelList(
     }
     var expanded by rememberSaveable { mutableStateOf(true) }
     val lazyListState = rememberLazyListState()
+    val models = rememberReorderableList(providerSetting.models, { it.id }, onReorder)
     val reorderableLazyListState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        onUpdateProvider(providerSetting.moveMove(from.index, to.index))
+        models.move(from.key, to.key)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -444,7 +450,7 @@ private fun ModelList(
                     }
                 }
             } else {
-                items(providerSetting.models, key = { it.id }) { item ->
+                items(models.items, key = { it.id }) { item ->
                     ReorderableItem(
                         state = reorderableLazyListState,
                         key = item.id
@@ -685,18 +691,19 @@ private fun ModelSettingsForm(
                             parentProvider = parentProvider
                         )
 
-                        if (model.type == ModelType.CHAT && (model.providerOverwrite ?: parentProvider) is ProviderSetting.OpenAI) {
-                            Text("会话缓存键")
-                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                val modes = listOf(null to "跟随渠道", true to "开启", false to "关闭")
-                                modes.forEachIndexed { index, (enabled, label) ->
-                                    SegmentedButton(
-                                        selected = model.promptCacheKeyEnabled == enabled,
-                                        onClick = { onModelChange(model.copy(promptCacheKeyEnabled = enabled)) },
-                                        shape = SegmentedButtonDefaults.itemShape(index, modes.size),
-                                    ) { Text(label) }
-                                }
-                            }
+                        if (model.type == ModelType.CHAT &&
+                            (model.providerOverwrite ?: parentProvider) is ProviderSetting.OpenAI
+                        ) {
+                            OpenAICacheSwitch(
+                                title = stringResource(R.string.setting_provider_page_openai_prompt_cache_key),
+                                checked = model.openAiPromptCacheKeyEnabled,
+                                onCheckedChange = { onModelChange(model.copy(openAiPromptCacheKeyEnabled = it)) },
+                            )
+                            OpenAICacheSwitch(
+                                title = stringResource(R.string.setting_provider_page_openai_session_affinity),
+                                checked = model.openAiSessionAffinityEnabled,
+                                onCheckedChange = { onModelChange(model.copy(openAiSessionAffinityEnabled = it)) },
+                            )
                         }
 
                         CustomHeaders(
@@ -726,6 +733,18 @@ private fun ModelSettingsForm(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OpenAICacheSwitch(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

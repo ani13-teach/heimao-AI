@@ -2,6 +2,7 @@ package me.rerere.ai.provider.providers.google
 
 import java.io.IOException
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -20,7 +21,9 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.json
+import me.rerere.ai.util.parseErrorDetail
 import me.rerere.common.http.jsonPrimitiveOrNull
 import kotlin.time.Clock
 
@@ -31,16 +34,18 @@ internal class GoogleStreamDecoder(
     private val streamState = GoogleStreamState()
     private var finishReason: String? = null
     private var finished = false
-    private var toolSequence = 0
+    private val toolAssembler = GoogleToolCallAssembler(responseId)
 
     override fun accept(event: SseEvent): DecodeResult {
         if (finished) return DecodeResult(completed = true)
         if (event.data == "[DONE]") return DecodeResult(finish(), completed = true)
 
         val jsonData = json.parseToJsonElement(event.data).jsonObject
+        val error = jsonData["error"]?.takeUnless { it is JsonNull }
+        if (event.event == "error" || error != null) throw (error ?: jsonData).parseErrorDetail()
         val blockedReason = jsonData["promptFeedback"]?.jsonObject
             ?.get("blockReason")?.jsonPrimitiveOrNull?.contentOrNull
-        if (blockedReason != null) error("Prompt feedback: $blockedReason")
+        if (blockedReason != null) throw HttpException("Prompt feedback: $blockedReason", status = 400)
 
         val chunks = buildList {
             parseUsage(jsonData["usageMetadata"] as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
@@ -65,12 +70,24 @@ internal class GoogleStreamDecoder(
     private fun finish(): List<StreamChunk> {
         if (finished) return emptyList()
         finished = true
-        return streamState.finish(finishReason, responseId, model)
+        return streamState.append(UIMessage(role = MessageRole.ASSISTANT, parts = toolAssembler.drain()), responseId) +
+            streamState.finish(finishReason, responseId, model)
     }
 
     private fun parseMessage(content: JsonObject, groundingMetadata: JsonObject?): UIMessage = UIMessage(
         role = MessageRole.ASSISTANT,
-        parts = content["parts"]?.jsonArray?.map { parsePart(it.jsonObject) }.orEmpty(),
+        parts = buildList {
+            content["parts"]?.jsonArray?.forEach { element ->
+                val part = element.jsonObject
+                if (part.containsKey("functionCall")) toolAssembler.append(part)
+                else {
+                    if (part["text"]?.jsonPrimitive?.contentOrNull?.isNotEmpty() == true || part.containsKey("inlineData")) {
+                        addAll(toolAssembler.drain())
+                    }
+                    add(parsePart(part))
+                }
+            }
+        },
         annotations = parseAnnotations(groundingMetadata),
     )
 
@@ -82,18 +99,6 @@ internal class GoogleStreamDecoder(
             } else {
                 UIMessagePart.Text(text)
             }
-        }
-        part.containsKey("functionCall") -> {
-            val functionCall = part["functionCall"]!!.jsonObject
-            UIMessagePart.Tool(
-                toolCallId = "$responseId:tool-${++toolSequence}",
-                toolName = functionCall["name"]?.jsonPrimitive?.contentOrNull ?: "",
-                input = functionCall["args"]?.let(json::encodeToString) ?: "",
-                output = emptyList(),
-                metadata = GoogleThoughtMetadata(
-                    thoughtSignature = part["thoughtSignature"]?.jsonPrimitive?.contentOrNull,
-                ).toMetadata(),
-            )
         }
         part.containsKey("inlineData") -> {
             val inlineData = part["inlineData"]!!.jsonObject

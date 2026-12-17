@@ -15,6 +15,18 @@ data class CacheUsageEvent(
     val responseModel: String? = null,
 )
 
+@Serializable
+data class CacheUsageObservation(
+    val eventCount: Int = 0,
+    val firstInputTokens: Int? = null,
+    val lastInputTokens: Int? = null,
+    val minInputTokens: Int? = null,
+    val maxInputTokens: Int? = null,
+    val inputDecreaseCount: Int = 0,
+    val cacheReadReported: Boolean = false,
+    val cacheWriteReported: Boolean = false,
+)
+
 /** Only numeric counters and bounded model identifiers are retained from response events. */
 internal class CacheUsageEvidence(
     private val api: PromptCacheApi,
@@ -22,6 +34,8 @@ internal class CacheUsageEvidence(
 ) {
     private val started = System.nanoTime()
     private val events = mutableListOf<CacheUsageEvent>()
+    private var observation = CacheUsageObservation()
+    fun observation(): CacheUsageObservation = observation
     var eventCount: Int = 0
         private set
     var responseModel: String? = null
@@ -85,6 +99,16 @@ internal class CacheUsageEvidence(
             else -> "USAGE_EVENT"
         }
         eventCount++
+        observation = observation.copy(
+            eventCount = eventCount,
+            firstInputTokens = observation.firstInputTokens ?: input,
+            lastInputTokens = input ?: observation.lastInputTokens,
+            minInputTokens = input?.let { minOf(observation.minInputTokens ?: it, it) } ?: observation.minInputTokens,
+            maxInputTokens = input?.let { maxOf(observation.maxInputTokens ?: it, it) } ?: observation.maxInputTokens,
+            inputDecreaseCount = observation.inputDecreaseCount + if (input != null && observation.lastInputTokens?.let { input < it } == true) 1 else 0,
+            cacheReadReported = observation.cacheReadReported || read != null,
+            cacheWriteReported = observation.cacheWriteReported || write != null,
+        )
         // Preserve the initial evidence and the latest events when a provider reports usage repeatedly.
         if (events.size == 64) events.removeAt(32)
         events += CacheUsageEvent(eventCount, (System.nanoTime() - started) / 1_000_000,

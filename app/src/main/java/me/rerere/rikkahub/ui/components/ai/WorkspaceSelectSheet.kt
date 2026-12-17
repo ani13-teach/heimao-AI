@@ -62,6 +62,8 @@ internal fun WorkspaceSelectSheet(
                 modifier = Modifier.padding(vertical = 8.dp),
             )
 
+            Text("切换会修改当前助手的工作区，供该助手下的对话使用。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
             Column(
                 modifier = Modifier
                     .heightIn(max = 360.dp)

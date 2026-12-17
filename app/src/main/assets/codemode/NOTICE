@@ -1,0 +1,11 @@
+Pi Code Mode script prelude
+Source: https://github.com/earendil-works/pi/tree/main/packages/codemode
+Package: @earendil-works/pi-codemode 1.4.0
+File: prelude.js (unmodified PRELUDE_SOURCE)
+SHA-256: 55fc8e2e2ab8d6f9fdb58e58c66ad2e45b553445dfce77f8993e5dd408cf8b22
+License: MIT; see LICENSE.
+
+QuickJS-NG native engine
+Source: https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0
+Core source files are unmodified. The file and network standard library is not included.
+License: MIT; see quickjs-LICENSE.

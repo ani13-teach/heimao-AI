@@ -9,7 +9,7 @@
 - 开始和结束时检查 `git status --short`、`git branch --show-current`、`git remote -v`，保留现有未提交修改与未跟踪文件。不能根据旧父目录说明自动丢弃改动。
 - 不自动 reset/restore/clean/stash，不覆盖别的会话新写内容；提交、推送、上游同步和正式发布需单独授权。
 - 应用 DI 默认 `portableRuntime=true`，使用 `KotlinWorkspaceShellRunner` 的有限命令、管道、重定向、`&&` 和本地 Python，不是完整 Bash/apt。默认 UI 无 Linux 安装/切换和 apt，终端为命令输入、执行与取消。AI 文件工具仍限 `/workspace` 并保留归属校验。Python 为同 UID、非导出的 `:workspace_python` 工作进程，每次执行后终止并确认退出；路径映射不是安全隔离。
-- 当前备份/快照 v2 使用 `files.tar` + `home.tar`，不携带 Linux 或依赖源设备 ABI。备份恢复兼容旧 Linux v2 完整包及其 v1 增量包，仅迁移聊天、设置、附件和工作区 files/HOME；Linux 载荷校验后丢弃，清空旧运行环境元数据。新导出与标准验证仍要求便携格式，拒绝归档 v1、旧加密包和无 manifest 归档。新备份仍为可能含凭据的明文 ZIP。密钥、口令、local.properties、私有 Google 配置、真实数据库和敏感备份不进 Git、不公开上传。
+- 当前备份/快照 v2 使用 `files.tar` + `home.tar`，不携带 Linux 或依赖源设备 ABI。备份恢复兼容旧 Linux v2 完整包，仅迁移聊天、设置、附件和工作区 files/HOME；Linux 载荷校验后丢弃，清空旧运行环境元数据。新导出与标准验证仍要求便携格式，拒绝归档 v1、旧加密包和无 manifest 归档。新备份仍为可能含凭据的明文 ZIP。密钥、口令、local.properties、私有 Google 配置、真实数据库和敏感备份不进 Git、不公开上传。
 - 历史设计与交接中的旧路径、数据库版本、签名和通过记录不能自动视作当前事实。以源码和对应版本的验证为准。
 
 ## Project Overview

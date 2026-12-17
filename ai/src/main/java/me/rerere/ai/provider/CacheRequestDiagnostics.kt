@@ -85,10 +85,6 @@ data class CacheRequestPolicy(
     val api: PromptCacheApi,
     val claudeCachingEnabled: Boolean? = null,
     val claudeTtl: String? = null,
-    val cacheKeyMode: String? = null,
-    val cacheKeySent: Boolean,
-    val affinityMode: String? = null,
-    val affinityHeadersSent: List<String>,
     val customPromptLayout: Boolean,
     val cacheControlPaths: List<String>,
     val automaticBoundaryStatus: String,
@@ -124,6 +120,10 @@ data class CacheRequestRecord(
     val usageEventsTruncated: Boolean = false,
     val assistantContext: CacheAssistantContext? = null,
     val tools: CacheToolTrace? = null,
+    val usageObservation: CacheUsageObservation? = null,
+    val toolWireEvents: List<CacheToolWireEvent> = emptyList(),
+    val toolWireEventCount: Int = 0,
+    val toolWireEventsTruncated: Boolean = false,
 )
 
 internal data class WireItem(val path: String, val hash: String)
@@ -339,7 +339,7 @@ private fun JsonElement.canonical(): JsonElement = when (this) {
 }
 
 private val promptFields = listOf("tools", "system", "systemInstruction", "instructions", "messages", "input", "contents")
-private val affinityFields = listOf("session_id", "x-client-request-id", "x-session-affinity", "x-session-id")
+private val affinityFields = listOf("session_id", "session-id", "x-client-request-id", "x-session-affinity", "x-session-id")
 
 /** One instance per generation step, shared by retries and native continuations. */
 class CacheRequestDiagnostics(
@@ -445,12 +445,6 @@ class CacheRequestDiagnostics(
                 api = api,
                 claudeCachingEnabled = (provider as? ProviderSetting.Claude)?.promptCaching,
                 claudeTtl = (provider as? ProviderSetting.Claude)?.promptCacheTtl?.name,
-                cacheKeyMode = (provider as? ProviderSetting.OpenAI)?.let {
-                    params.model.promptCacheKeyEnabled?.let { enabled -> if (enabled) "MODEL_ENABLED" else "MODEL_DISABLED" } ?: it.promptCacheKeyMode.name
-                },
-                cacheKeySent = listOf("prompt_cache_key", "promptCacheKey").any { (body[it] as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true },
-                affinityMode = (provider as? ProviderSetting.OpenAI)?.sessionAffinity?.name,
-                affinityHeadersSent = affinityFields.filter { request.header(it) != null },
                 customPromptLayout = params.customBody.any { it.key in promptFields },
                 cacheControlPaths = controls,
                 automaticBoundaryStatus = when {
@@ -498,6 +492,11 @@ class CacheRequestCall internal constructor(
     private val completed: (CacheRequestOutcome, TokenUsage?, Long) -> Unit,
 ) {
     private val monotonicStart = System.nanoTime()
+    private val wireAliasSalt = UUID.randomUUID().toString()
+    private val toolWireEvidence = CacheToolWireEvidence { value ->
+        // Correlate within this request without retaining service-provided identifiers.
+        UUID.nameUUIDFromBytes((wireAliasSalt + value).toByteArray(Charsets.UTF_8)).toString()
+    }
     private var finished = false
     private var usage: TokenUsage? = null
     private var status: Int? = null
@@ -518,6 +517,7 @@ class CacheRequestCall internal constructor(
     fun wireEvent(data: String, event: String? = null, id: String? = null) {
         if (!finished) {
             runCatching { evidence.wire(data, event) }
+            if (policy.api == PromptCacheApi.GEMINI) runCatching { toolWireEvidence.wire(data) }
             runCatching { reasoning?.wire(data, event, id) }
         }
     }
@@ -550,7 +550,8 @@ class CacheRequestCall internal constructor(
                 durationMillis, outcome, status, serverId, error?.javaClass?.simpleName,
                 usage, assessCacheRead(outcome, usage, comparison), comparison, policy, reasoning?.snapshot(),
                 successfulCacheReference, evidence.responseModel, evidence.events(), evidence.eventCount, evidence.eventCount > 64,
-                assistantContext, responseTools.finish(toolTrace)))
+                assistantContext, responseTools.finish(toolTrace), evidence.observation(),
+                toolWireEvidence.events(), toolWireEvidence.count, toolWireEvidence.count > 128))
         }
     }
 }

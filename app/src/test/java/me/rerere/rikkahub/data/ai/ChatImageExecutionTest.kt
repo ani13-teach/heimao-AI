@@ -58,10 +58,42 @@ class ChatImageExecutionTest {
         invoke("edit_image", """{"prompt":"watercolor cat by the sea"}""")
         assertEquals(listOf("/image_2.png"), backend.references)
         val previous = chatImageSources(messages).last()
-        invoke("generate_image", """{"previous_image_id":"${previous.id}","preserve_composition":true}""")
+        invoke("edit_image", """{"previous_image_id":"${previous.id}"}""")
         assertEquals(listOf("/image_3.png"), backend.references)
         assertEquals("watercolor cat by the sea", messages.last().getTools().single().chatImageTask?.request?.prompt)
         assertEquals(4, backend.requests)
+    }
+
+    @Test fun `text generation with stale image handles submits once without any reference file lookup`() = runBlocking {
+        val states = mutableListOf<ChatImageTask>()
+        var referenceLookups = 0
+        var submitted: ChatImageRequest? = null
+        var requests = 0
+        val backend = object : ChatImageBackend {
+            override suspend fun images(settings: Settings, request: ChatImageRequest, referencePaths: List<String>): Flow<ImageGenerationItem> {
+                requests++
+                submitted = request
+                assertTrue(referencePaths.isEmpty())
+                return flow { emit(item) }
+            }
+            override suspend fun referencePath(url: String): String {
+                referenceLookups++
+                error("Text generation must not load reference files")
+            }
+            override suspend fun saveChatImage(item: ImageGenerationItem) = "file:///generated.png"
+        }
+        val tool = createChatImageTools("model", { listOf(UIMessage.user("画一对在面包店雨篷下相拥的情侣")) }) { request, sources ->
+            executeChatImageRequest(backend, Settings(providers = emptyList()), request, sources)
+        }.single { it.name == "generate_image" }
+        val input = """{"prompt":"雨中情侣相拥，横幅手绘电影插画","previous_image_id":"old-image","reference_image_ids":["missing-reference"],"preserve_composition":true}"""
+        val result = invokeWithChatImageCheckpoints("call", execute = {
+            tool.execute(Json.parseToJsonElement(input))
+        }, checkpoint = { states += it })
+        assertEquals(1, requests)
+        assertEquals(0, referenceLookups)
+        assertEquals(ChatImageRequest("雨中情侣相拥，横幅手绘电影插画", modelId = "model"), submitted)
+        assertEquals("completed", states.last().status)
+        assertEquals(1, result.filterIsInstance<UIMessagePart.Image>().size)
     }
 
     @Test fun `invalid tool size can be corrected before any backend request or checkpoint`() = runBlocking {

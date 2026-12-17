@@ -22,11 +22,9 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
-import me.rerere.ai.provider.ClaudeMemoryCacheBlock
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.LogicalPrompt
 import me.rerere.ai.provider.inPromptOrder
-import me.rerere.ai.provider.conversationPromptCacheKey
 import me.rerere.ai.provider.PromptCacheSnapshot
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
@@ -45,6 +43,20 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.withoutCodemodeTrace
+import me.rerere.ai.ui.withCodemodeExecution
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.rikkahub.data.ai.codemode.AndroidCodemodeVm
+import me.rerere.rikkahub.data.ai.codemode.CODEMODE_NAME
+import me.rerere.rikkahub.data.ai.codemode.CodemodeNestedCall
+import me.rerere.rikkahub.data.ai.codemode.CodemodeRunner
+import me.rerere.rikkahub.data.ai.codemode.createCodemodeTool
+import me.rerere.rikkahub.data.ai.codemode.modelVisibleTools
+import me.rerere.ai.ui.validationFailure
+import me.rerere.ai.ui.withToolValidationFeedback
+import me.rerere.ai.ui.withToolValidationConclusion
+import me.rerere.ai.ui.withValidationFailure
+import me.rerere.ai.ui.toolValidationRecoveryState
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.MessageTransformer
@@ -53,12 +65,14 @@ import me.rerere.rikkahub.data.ai.transformers.onGenerationFinish
 import me.rerere.rikkahub.data.ai.transformers.transforms
 import me.rerere.rikkahub.data.ai.transformers.visualTransforms
 import me.rerere.rikkahub.data.ai.tools.MEMORY_TOOL_NAMES
-import me.rerere.rikkahub.data.ai.tools.buildLayeredMemoryTools
+import me.rerere.rikkahub.data.ai.tools.normalizeWorkspaceToolArguments
 import me.rerere.rikkahub.data.ai.tools.buildMemoryTools
 import me.rerere.rikkahub.data.ai.tools.parseMemoryToolCallTarget
 import me.rerere.rikkahub.data.ai.tools.isWebContentTool
 import me.rerere.rikkahub.data.ai.tools.projectWebSearchContent
 import me.rerere.rikkahub.data.ai.tools.CHAT_IMAGE_TOOL_NAMES
+import me.rerere.rikkahub.data.ai.tools.chatImageArgumentRecoveryExhausted
+import me.rerere.rikkahub.data.ai.tools.withChatImageArgumentValidation
 import me.rerere.rikkahub.data.ai.tools.chatImageTask
 import me.rerere.rikkahub.data.ai.tools.createChatImageTools
 import me.rerere.rikkahub.data.ai.tools.finishChatImageTask
@@ -71,6 +85,9 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.aggregateModel
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.log.ChatLogStore
+import me.rerere.rikkahub.data.log.ToolCallInput
+import me.rerere.rikkahub.data.log.ToolCallInputContext
+import me.rerere.rikkahub.data.log.ToolFailureStage
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.ContextBlock
@@ -84,23 +101,12 @@ import me.rerere.rikkahub.data.workspace.AssistantWorkspaceAccessGate
 import me.rerere.rikkahub.utils.applyPlaceholders
 import me.rerere.rikkahub.utils.repairUnescapedQuotes
 import java.util.Locale
-import java.util.LinkedHashMap
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 private const val TAG = "GenerationHandler"
 private const val MAX_TOOL_OUTPUT_CHARS = 32 * 1024
 private const val TOOL_OUTPUT_PREVIEW_CHARS = 4 * 1024
-private const val MAX_MEMORY_SNAPSHOT_ENTRIES = 32
-/**
- * Committed patches are re-sent after history, so their tokens are rewritten into the cache on
- * every turn. Compaction instead rewrites the stable prefix once (system + history).
- * Break-even is roughly `stable prefix tokens / patch tokens` turns, so accumulate at most one
- * turn's worth of a medium-size prefix before folding the patches back into the Base.
- */
-internal const val MEMORY_PATCH_COMPACTION_BYTES = 4 * 1024
-
-
 @Serializable
 sealed interface GenerationChunk {
     data class Messages(
@@ -162,170 +168,6 @@ internal suspend fun committedContextBlockPrompt(
     return prompt
 }
 
-internal data class MemoryPromptEntry(
-    val id: Int,
-    val content: String,
-) {
-    fun toAssistantMemory() = AssistantMemory(id = id, content = content)
-}
-
-internal data class MemorySnapshotState(
-    val projection: List<MemoryPromptEntry>,
-    /** Stable Memory Base blocks that live before history and stay unchanged across edits. */
-    val cacheBlocks: List<ClaudeMemoryCacheBlock>,
-    /** Committed patches that are re-sent after history so the cached prefix survives edits. */
-    val committedPatches: List<String> = emptyList(),
-    val revision: Long = 0,
-    val lastIssuedRevision: Long = revision,
-    val patchBytes: Int = 0,
-) {
-    val snapshot: List<AssistantMemory>
-        get() = projection.map(MemoryPromptEntry::toAssistantMemory)
-}
-
-internal data class MemorySnapshotCommit(
-    val key: String,
-    val revision: Long,
-    val nextState: MemorySnapshotState,
-)
-
-internal data class MemorySnapshotResolution(
-    /** The current Room projection used by provider-independent flattened prompts. */
-    val snapshot: List<AssistantMemory>,
-    /** Stable append-only Base blocks used only by Claude; null keeps legacy fallback. */
-    val claudeCacheBlocks: List<ClaudeMemoryCacheBlock>? = null,
-    /** Request-local patch against [claudeCacheBlocks], committed only after provider success. */
-    val delta: List<UIMessage> = emptyList(),
-    /** Committed patches that must stay after history, plus the pending [delta] text. */
-    val claudePatches: List<UIMessage> = emptyList(),
-    val commit: MemorySnapshotCommit? = null,
-)
-
-private fun List<AssistantMemory>.toMemoryProjection(): List<MemoryPromptEntry> =
-    map { MemoryPromptEntry(id = it.id, content = it.content) }.sortedBy { it.id }
-
-private fun memoryBaseBlocks(projection: List<MemoryPromptEntry>): List<ClaudeMemoryCacheBlock> =
-    if (projection.isEmpty()) {
-        emptyList()
-    } else {
-        listOf(
-            ClaudeMemoryCacheBlock(
-                buildMemoryBasePrompt(projection.map(MemoryPromptEntry::toAssistantMemory))
-            )
-        )
-    }
-
-internal fun prepareMemorySnapshot(
-    memorySnapshots: MutableMap<String, MemorySnapshotState>,
-    key: String?,
-    current: List<AssistantMemory>,
-): MemorySnapshotResolution {
-    // Legacy/no-key callers retain the complete flat memory prompt and do not use patch state.
-    if (key.isNullOrBlank()) return MemorySnapshotResolution(snapshot = current)
-
-    synchronized(memorySnapshots) {
-        val currentProjection = current.toMemoryProjection()
-        val state = memorySnapshots[key]
-        if (state == null) {
-            val initialState = MemorySnapshotState(
-                projection = currentProjection,
-                cacheBlocks = memoryBaseBlocks(currentProjection),
-            )
-            memorySnapshots[key] = initialState
-            return MemorySnapshotResolution(
-                snapshot = current,
-                claudeCacheBlocks = initialState.cacheBlocks,
-            )
-        }
-
-        val committedPatches = state.committedPatches.map { UIMessage.user(it) }
-        val oldById = state.projection.associateBy { it.id }
-        val currentById = currentProjection.associateBy { it.id }
-        val changed = currentProjection.filter { oldById[it.id]?.content != it.content }
-        val deleted = (oldById.keys - currentById.keys).sorted()
-        if (changed.isEmpty() && deleted.isEmpty()) {
-            return MemorySnapshotResolution(
-                snapshot = current,
-                claudeCacheBlocks = state.cacheBlocks,
-                claudePatches = committedPatches,
-            )
-        }
-
-        val patchText = buildMemoryPatchPrompt(
-            changed = changed.map(MemoryPromptEntry::toAssistantMemory),
-            deletedIds = deleted,
-        )
-        val candidateRevision = state.lastIssuedRevision + 1
-        val issuedState = state.copy(lastIssuedRevision = candidateRevision)
-        memorySnapshots[key] = issuedState
-        val nextPatchBytes = state.patchBytes + patchText.toByteArray(Charsets.UTF_8).size
-        val shouldCompact = state.cacheBlocks.isEmpty() ||
-            nextPatchBytes >= MEMORY_PATCH_COMPACTION_BYTES
-        val nextState = issuedState.copy(
-            projection = currentProjection,
-            cacheBlocks = if (shouldCompact) {
-                memoryBaseBlocks(currentProjection)
-            } else {
-                state.cacheBlocks
-            },
-            committedPatches = if (shouldCompact) emptyList() else state.committedPatches + patchText,
-            revision = candidateRevision,
-            patchBytes = if (shouldCompact) 0 else nextPatchBytes,
-        )
-        return MemorySnapshotResolution(
-            snapshot = current,
-            claudeCacheBlocks = state.cacheBlocks,
-            delta = listOf(UIMessage.user(patchText)),
-            claudePatches = committedPatches + UIMessage.user(patchText),
-            commit = MemorySnapshotCommit(
-                key = key,
-                revision = candidateRevision,
-                nextState = nextState,
-            ),
-        )
-    }
-}
-
-internal fun commitMemorySnapshot(
-    memorySnapshots: MutableMap<String, MemorySnapshotState>,
-    commit: MemorySnapshotCommit?,
-    latestRoomMemories: List<AssistantMemory>,
-): Boolean {
-    if (commit == null) return false
-    val latestRoomProjection = latestRoomMemories.toMemoryProjection()
-    synchronized(memorySnapshots) {
-        val current = memorySnapshots[commit.key] ?: return false
-        if (commit.nextState.projection != latestRoomProjection) return false
-        if (commit.revision > current.revision) {
-            memorySnapshots[commit.key] = commit.nextState.copy(
-                lastIssuedRevision = maxOf(current.lastIssuedRevision, commit.nextState.lastIssuedRevision),
-            )
-            return true
-        }
-        return false
-    }
-}
-
-internal suspend fun refreshAndCommitMemorySnapshot(
-    memorySnapshots: MutableMap<String, MemorySnapshotState>,
-    commit: MemorySnapshotCommit,
-    readLatestRoomMemories: suspend () -> List<AssistantMemory>,
-    onRefreshFailure: (Throwable) -> Unit = { error ->
-        Log.w(TAG, "Failed to refresh Room memories before snapshot commit", error)
-    },
-): Boolean = try {
-    commitMemorySnapshot(
-        memorySnapshots = memorySnapshots,
-        commit = commit,
-        latestRoomMemories = readLatestRoomMemories(),
-    )
-} catch (error: CancellationException) {
-    throw error
-} catch (error: Throwable) {
-    onRefreshFailure(error)
-    false
-}
-
 class GenerationHandler(
     private val context: Context,
     private val providerManager: ProviderManager,
@@ -358,11 +200,6 @@ class GenerationHandler(
 
     private val chatRouteCooldowns = ChatRouteCooldowns()
 
-    private val memorySnapshots = object : LinkedHashMap<String, MemorySnapshotState>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MemorySnapshotState>): Boolean =
-            size > MAX_MEMORY_SNAPSHOT_ENTRIES
-    }
-
     fun generateText(
         settings: Settings,
         model: Model,
@@ -371,7 +208,6 @@ class GenerationHandler(
         inputTransformers: List<InputMessageTransformer> = emptyList(),
         outputTransformers: List<OutputMessageTransformer> = emptyList(),
         assistant: Assistant,
-        memorySnapshotKey: String? = null,
         tools: List<Tool> = emptyList(),
         aggregateStartModelId: Uuid? = null,
         maxSteps: Int = 256,
@@ -416,9 +252,6 @@ class GenerationHandler(
                 ?: error("当前工具使用的模型不可用，请恢复该模型后继续")
             else aggregateAttempts.first()
         } else preferredChatRoute(routePrimary, routeCandidates, messages)
-        memoryMode.requireSupportedModel(model) {
-            context.getString(R.string.assistant_page_layered_memory_tool_required)
-        }
         if (aggregate == null && settings.chatFailoverEnabled && settings.chatFallbackModelIds[routePrimary.id].orEmpty().isNotEmpty()) {
             model = chatRouteCooldowns.ordered(routeCandidates, model).firstOrNull() ?: model
         }
@@ -441,12 +274,42 @@ class GenerationHandler(
         val memoryAssistantId = if (memoryMode == MemoryMode.OFF) null else {
             if (assistant.useGlobalMemory) MemoryRepository.GLOBAL_MEMORY_ID else assistant.id.toString()
         }
-        // Keep report/archival continuation state across tool steps in this generation.
-        val layeredMemoryTools by lazy {
-            buildLayeredMemoryTools(json = json, scopeId = memoryAssistantId!!, repo = memoryRepo)
+
+        var toolsForValidation: List<Tool> = emptyList()
+        fun inputTrace(call: UIMessagePart.Tool, stage: ToolFailureStage) = ToolCallInput(
+            rawInput = call.input,
+            modelToolName = call.toolName,
+            callId = call.toolCallId,
+            conversationId = sourceConversation.id.toString(),
+            assistantId = assistant.id.toString(),
+            modelId = model.modelId.ifBlank { model.id.toString() },
+            providerId = provider.id.toString(),
+            stage = stage,
+        )
+        fun validateCall(call: UIMessagePart.Tool): UIMessagePart.Tool {
+            var parsed: JsonElement? = null
+            var parseFailure: Exception? = null
+            val checked = validateToolCallForExecution(call, toolsForValidation) {
+                try {
+                    parseToolArguments(it).also { arguments -> parsed = arguments }
+                } catch (error: Exception) {
+                    parseFailure = error
+                    throw error
+                }
+            }
+            if (call.validationFailure == null && checked.validationFailure != null) {
+                chatLogStore.recordToolFailure(
+                    toolName = call.toolName,
+                    error = parseFailure ?: IllegalArgumentException(checked.validationFailure),
+                    input = inputTrace(call, if (parseFailure == null) ToolFailureStage.VALIDATION else ToolFailureStage.PARSING)
+                        .copy(executedInput = parsed?.toString()),
+                )
+            }
+            return checked
         }
 
         for (stepIndex in 0 until maxSteps) {
+            val recovery = toolValidationRecoveryState(messages)
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
 
             val currentMemories = readOrdinaryMemories(
@@ -454,36 +317,22 @@ class GenerationHandler(
                 useGlobalMemory = assistant.useGlobalMemory,
                 memoryMode = memoryMode,
             )
-            val memoryResolution = if (memoryMode == MemoryMode.ORDINARY) {
-                prepareMemorySnapshot(
-                    memorySnapshots = memorySnapshots,
-                    key = memorySnapshotKey,
-                    current = currentMemories,
-                )
-            } else {
-                MemorySnapshotResolution(snapshot = currentMemories)
-            }
-
             fun buildTools() = if (ModelAbility.TOOL !in model.abilities) emptyList() else buildList {
                 Log.i(TAG, "generateInternal: build tools($assistant)")
                 // Reserve every built-in memory name across all modes.
                 val protectedNames = MEMORY_TOOL_NAMES
                 if (memoryMode != MemoryMode.OFF) {
-                    val memoryTools = if (memoryMode == MemoryMode.LAYERED) {
-                        layeredMemoryTools
-                    } else {
-                        buildMemoryTools(
-                            onCreation = { content ->
-                                memoryRepo.addMemory(memoryAssistantId!!, content)
-                            },
-                            onUpdate = { id, content ->
-                                memoryRepo.updateContent(id, content, assistantId = memoryAssistantId!!)
-                            },
-                            onDelete = { id ->
-                                memoryRepo.deleteMemory(id, assistantId = memoryAssistantId!!)
-                            }
-                        )
-                    }
+                    val memoryTools = buildMemoryTools(
+                        onCreation = { content ->
+                            memoryRepo.addMemory(memoryAssistantId!!, content)
+                        },
+                        onUpdate = { id, content ->
+                            memoryRepo.updateContent(id, content, assistantId = memoryAssistantId!!)
+                        },
+                        onDelete = { id ->
+                            memoryRepo.deleteMemory(id, assistantId = memoryAssistantId!!)
+                        }
+                    )
                     tools.filter { it.name in protectedNames }.forEach { clash ->
                         Log.w(
                             TAG,
@@ -495,6 +344,7 @@ class GenerationHandler(
                 }
                 addAll(tools.filterNot { it.name in protectedNames || it.name in CHAT_IMAGE_TOOL_NAMES })
                 addAll(createChatImageTools(
+                    enabled = assistant.enableChatImages,
                     modelId = settings.imageGenerationModelId.toString(),
                     messages = {
                         generationContextConversation(sourceConversation, originalMessages.size, messages, responseNodeIds).currentMessages
@@ -512,13 +362,19 @@ class GenerationHandler(
                         } else executeChatImageRequest(imageGenerationService, settings, request, sources)
                     },
                 ))
+            }.let { built ->
+                built.filterNot { it.name == CODEMODE_NAME } +
+                    if (built.isNotEmpty()) listOf(createCodemodeTool(built)) else emptyList()
             }.inPromptOrder()
             var toolsInternal = buildTools()
+            toolsForValidation = toolsInternal
 
             // Check if we have tool calls ready to continue after user interaction.
             val pendingTools = messages.lastOrNull()?.getTools()?.filter {
                 it.canResumeExecution
             } ?: emptyList()
+            val imageRecoveryExhausted = chatImageArgumentRecoveryExhausted(messages)
+            val concludeToolRecovery = (recovery.exhausted || imageRecoveryExhausted) && pendingTools.isEmpty()
 
             val toolsToProcess: List<UIMessagePart.Tool>
 
@@ -532,11 +388,12 @@ class GenerationHandler(
                         provider = candidate.findProvider(settings.providers) ?: error("Provider not found")
                         providerImpl = providerManager.getProviderByType(provider)
                         toolsInternal = buildTools()
+                        toolsForValidation = toolsInternal
                     }
                     generateInternal(
                         assistant = assistant,
                         settings = if (aggregate != null) settings.copy(
-                            chatFailoverEnabled = false, autoRetryEnabled = false, autoRetryResumeEnabled = false,
+                            chatFailoverEnabled = false,
                         ) else settings,
                         messages = messages,
                         additionalContextMessages = additionalContextMessages,
@@ -589,18 +446,17 @@ class GenerationHandler(
                         provider = provider,
                         routePrimary = if (aggregate != null) model else routePrimary,
                         routeCandidates = if (aggregate != null) listOf(model) else routeCandidates,
-                        outputAlreadyStarted = messages.hasGeneratedContentSince(originalMessages),
+                        outputAlreadyStarted = aggregateLocked || messages.hasGeneratedContentSince(originalMessages),
                         onRouteSelected = { selected ->
                             model = selected
                             provider = selected.findProvider(settings.providers) ?: error("Provider not found")
                             providerImpl = providerManager.getProviderByType(provider)
                         },
                         tools = toolsInternal,
+                        concludeToolRecovery = concludeToolRecovery,
                         memoryMode = memoryMode,
-                        memorySnapshot = memoryResolution.snapshot,
-                        claudeMemoryCacheBlocks = memoryResolution.claudeCacheBlocks,
-                        memoryDelta = memoryResolution.delta,
-                        claudeMemoryPatches = memoryResolution.claudePatches,
+                        memorySnapshot = currentMemories,
+                        memoryContextScope = "${sourceConversation.id}:${assistant.id}:$memoryAssistantId",
                         processingStatus = processingStatus,
                         conversationSystemPrompt = conversationSystemPrompt,
                         conversationModeInjectionIds = conversationModeInjectionIds,
@@ -636,19 +492,6 @@ class GenerationHandler(
                         throw error
                     }
                 } else generateForModel(model)
-                memoryResolution.commit?.let { commit ->
-                    refreshAndCommitMemorySnapshot(
-                        memorySnapshots = memorySnapshots,
-                        commit = commit,
-                        readLatestRoomMemories = {
-                            readOrdinaryMemories(
-                                memoryAssistantId = memoryAssistantId,
-                                useGlobalMemory = assistant.useGlobalMemory,
-                                memoryMode = memoryMode,
-                            )
-                        },
-                    )
-                }
                 messages = messages.transformLatestResponse { latest ->
                     latest.visualTransforms(
                         transformers = outputTransformers,
@@ -670,6 +513,26 @@ class GenerationHandler(
                 )
                 publishMessages(messages)
 
+                if (concludeToolRecovery) {
+                    val lastMessage = messages.last()
+                    val baselineText = stepBaseline.lastOrNull()?.takeIf { it.id == lastMessage.id }?.toText().orEmpty()
+                    val newText = lastMessage.toText().removePrefix(baselineText).trim()
+                    val parts = lastMessage.parts.map { part ->
+                        if (part is UIMessagePart.Tool && !part.isExecuted) {
+                            part.withValidationFailure("本轮工具纠错已结束，工具调用已关闭")
+                        } else part
+                    }.toMutableList()
+                    if (newText.isBlank()) {
+                        parts += UIMessagePart.Text(if (imageRecoveryExhausted)
+                            "图片参数修正后仍未通过检查，未完成的图片请求已停止。已完成的结果已保留。"
+                        else "部分工具调用在修正后仍未通过检查，本次查询未完成。已完成的工具结果已保留。")
+                    }
+                    messages = messages.dropLast(1) + lastMessage.copy(parts = parts)
+                    onToolCheckpoint(messages)
+                    publishMessages(messages)
+                    break
+                }
+
                 val tools = messages.last().getTools().filter { !it.isExecuted }
                 if (tools.isEmpty()) {
                     // no tool calls, break
@@ -678,9 +541,10 @@ class GenerationHandler(
 
                 // Check for tools that need approval
                 var hasPendingApproval = false
-                val updatedTools = tools.map { tool ->
+                val updatedTools = tools.map(::validateCall).map { tool ->
                     val toolDef = toolsInternal.find { it.name == tool.toolName }
                     when {
+                        tool.validationFailure != null -> tool
                         // Tool needs approval and state is Auto -> set to Pending
                         toolDef?.needsApproval(tool.inputAsJson()) == true &&
                             tool.approvalState is ToolApprovalState.Auto -> {
@@ -708,6 +572,7 @@ class GenerationHandler(
                         }
                     }
                     messages = messages.dropLast(1) + lastMessage.copy(parts = updatedParts)
+                    if (updatedTools.any { it.validationFailure != null }) onToolCheckpoint(messages)
                     publishMessages(messages)
                 }
 
@@ -721,7 +586,7 @@ class GenerationHandler(
             } else {
                 // Resuming after user interaction - use the resumable tools directly.
                 Log.i(TAG, "generateText: resuming with ${pendingTools.size} resumable tools")
-                toolsToProcess = messages.last().getTools().filter { it.canResumeExecution }
+                toolsToProcess = messages.last().getTools().filter { it.canResumeExecution }.map(::validateCall)
             }
 
             // Handle tools (execute approved tools, handle denied tools)
@@ -736,15 +601,15 @@ class GenerationHandler(
                 messages = messages.dropLast(1) + lastMessage.copy(parts = lastMessage.parts.map { part ->
                     if (part is UIMessagePart.Tool) replacements[part.toolCallId] ?: part else part
                 })
-                try {
+                withToolCheckpoint {
                     onToolCheckpoint(messages)
-                } catch (error: Throwable) {
-                    if (error is CancellationException) throw error
-                    throw ToolCheckpointException(error)
+                    if (publish) publishMessages(messages)
                 }
-                if (publish) publishMessages(messages)
             }
             suspend fun executeTool(tool: UIMessagePart.Tool): UIMessagePart.Tool {
+                // Validate resumed calls again before any side effects or approval-dependent execution.
+                val checked = validateCall(tool)
+                if (checked.validationFailure != null) return checked
                 var currentTool = tool
                 suspend fun checkpointTool(publish: Boolean = true) {
                     checkpointTools(listOf(currentTool), publish)
@@ -756,10 +621,7 @@ class GenerationHandler(
                         currentTool = tool.copy(
                             output = listOf(
                                 UIMessagePart.Text(
-                                    layeredMemoryFailureOutput(
-                                        memoryMode, tool.toolName,
-                                        IllegalStateException("Tool execution denied by user. Reason: ${reason.ifBlank { "No reason provided" }}"),
-                                    ) ?: json.encodeToString(
+                                    json.encodeToString(
                                         buildJsonObject {
                                             put(
                                                 "error",
@@ -788,25 +650,60 @@ class GenerationHandler(
 
                     else -> {
                         // Auto or Approved - execute the tool
+                        val inputContext = ToolCallInputContext(inputTrace(tool, ToolFailureStage.PARSING))
                         runCatching {
                             val toolDef = toolsInternal.find { toolDef -> toolDef.name == tool.toolName }
                                 ?: error("Tool ${tool.toolName} not found")
-                            val args = runCatching { parseToolArguments(tool) }.getOrElse {
-                                error("Invalid tool arguments JSON for ${tool.toolName}: ${it.message}")
+                            val args = normalizeWorkspaceToolArguments(toolDef.name, parseToolArguments(tool))
+                            inputContext.input = inputContext.input.copy(
+                                executedInput = args.toString(), stage = ToolFailureStage.EXECUTION,
+                            )
+                            Log.i(TAG, "generateText: executing tool ${toolDef.name} (${tool.toolCallId})")
+                            suspend fun invoke() = withContext(inputContext) {
+                                invokeToolRaw(toolDef, args, tool.toolCallId)
                             }
-                            Log.i(TAG, "generateText: executing tool ${toolDef.name} with args: $args")
-                            val result = if (isChatImageTool(toolDef.name)) {
+                            val result = if (toolDef.name == CODEMODE_NAME) {
+                                CodemodeRunner(
+                                    createVm = { timeout -> AndroidCodemodeVm.create(context, timeout) },
+                                    invoke = { nested, arguments, nestedId ->
+                                        val nestedInput = inputTrace(
+                                            UIMessagePart.Tool(nestedId, nested.name, arguments.toString()),
+                                            ToolFailureStage.EXECUTION,
+                                        ).copy(executedInput = arguments.toString())
+                                        withContext(ToolCallInputContext(nestedInput) + CodemodeNestedCall()) {
+                                            invokeToolRaw(nested, arguments, nestedId)
+                                        }
+                                    },
+                                    checkpoint = { execution ->
+                                        currentTool = currentTool.withCodemodeExecution(execution)
+                                        checkpointTool(publish = false)
+                                    },
+                                    onFinished = { finished ->
+                                        currentTool = currentTool.withCodemodeExecution(finished.execution)
+                                            .copy(output = finished.output)
+                                        checkpointTool(publish = false)
+                                    },
+                                    onProgress = { publishMessages(messages) },
+                                    onFailure = { name, arguments, nestedId, error ->
+                                        chatLogStore.recordToolFailure(
+                                            toolName = name, error = error,
+                                            input = inputTrace(UIMessagePart.Tool(nestedId, name, arguments.toString()),
+                                                ToolFailureStage.EXECUTION).copy(executedInput = arguments.toString()),
+                                        )
+                                    },
+                                ).run(args.jsonObject.getValue("code").jsonPrimitive.content, toolsInternal, tool.toolCallId).output
+                            } else if (isChatImageTool(toolDef.name)) {
                                 invokeWithChatImageCheckpoints(
                                     callId = tool.toolCallId,
-                                    execute = { invokeToolRaw(toolDef, args, tool.toolCallId) },
+                                    execute = { invoke() },
                                     checkpoint = { task ->
                                         currentTool = currentTool.withChatImageTask(task)
                                         checkpointTool()
                                     },
                                 )
-                            } else invokeToolRaw(toolDef, args, tool.toolCallId)
+                            } else invoke()
                             val hasShellAccess = toolsInternal.any { it.name == "workspace_shell" }
-                            currentTool = currentTool.copy(
+                            currentTool = currentTool.copy(output = result).withChatImageArgumentValidation().copy(
                                 output = if (isWebContentTool(tool.toolName)) result else maybeTruncateToolOutput(
                                     toolCallId = tool.toolCallId,
                                     output = result,
@@ -832,15 +729,18 @@ class GenerationHandler(
                             error.printStackTrace()
                             if (tool.toolName in MEMORY_TOOL_NAMES) {
                                 // 记忆失败单独记一条，带上动作和记录 id，方便在日志页直接定位
-                                val target = parseMemoryToolCallTarget(tool.inputAsJson())
+                                val target = runCatching {
+                                    parseMemoryToolCallTarget(json.parseToJsonElement(inputContext.input.executedInput ?: tool.input))
+                                }.getOrNull()
                                 chatLogStore.recordMemoryFailure(
                                     toolName = tool.toolName,
-                                    action = target.action,
-                                    recordId = target.recordId,
+                                    action = target?.action,
+                                    recordId = target?.recordId,
                                     error = error,
+                                    input = inputContext.input,
                                 )
                             } else {
-                                chatLogStore.recordToolFailure(toolName = tool.toolName, error = error)
+                                chatLogStore.recordToolFailure(toolName = tool.toolName, error = error, input = inputContext.input)
                             }
                             if (isChatImageTool(tool.toolName) && currentTool.chatImageTask != null) {
                                 currentTool = currentTool.finishChatImageTask("failed", error.message ?: "生图失败")
@@ -849,14 +749,14 @@ class GenerationHandler(
                             currentTool = currentTool.copy(
                                 output = listOf(
                                     UIMessagePart.Text(
-                                        layeredMemoryFailureOutput(memoryMode, tool.toolName, error) ?: json.encodeToString(
+                                        json.encodeToString(
                                             buildJsonObject {
                                                 put(
                                                     "error",
                                                     JsonPrimitive(buildString {
                                                         append("[${error.javaClass.name}] ${error.message}")
                                                         append("\n${error.stackTraceToString()}")
-                                                    })
+                                                    }.take(8192))
                                                 )
                                             }
                                         )
@@ -961,7 +861,7 @@ class GenerationHandler(
                     val compressionProvider = compressionModel.findProvider(settings.providers)
                         ?: error("压缩模型的供应商不可用")
                     val handler = providerManager.getProviderByType(compressionProvider)
-                    val summarySessionKey = conversationPromptCacheKey(conversation.assistantId.toString(), conversation.id.toString()) + ":summary"
+                    val summarySessionKey = conversationSessionId(conversation.assistantId.toString(), conversation.id.toString()) + ":summary"
                     val summaryDiagnostics = chatLogStore.requestDiagnostics(compressionModel, compressionProvider, summarySessionKey)
                     val result = handler.generateTextWithModelTransport(
                         providerSetting = compressionProvider,
@@ -972,6 +872,7 @@ class GenerationHandler(
                             customHeaders = compressionModel.customHeaders,
                             customBody = compressionModel.customBodies,
                             cacheDiagnostics = summaryDiagnostics,
+                            openAiSessionId = summarySessionKey,
                         ),
                         responseMessages = listOf(UIMessage.assistant("")),
                         retryPolicy = settings.toRetryPolicy(),
@@ -1026,17 +927,17 @@ class GenerationHandler(
         outputAlreadyStarted: Boolean,
         onRouteSelected: (Model) -> Unit,
         tools: List<Tool>,
+        concludeToolRecovery: Boolean = false,
         memoryMode: MemoryMode,
         memorySnapshot: List<AssistantMemory>,
-        claudeMemoryCacheBlocks: List<ClaudeMemoryCacheBlock>?,
-        memoryDelta: List<UIMessage>,
-        claudeMemoryPatches: List<UIMessage> = emptyList(),
+        memoryContextScope: String,
         processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
         conversationSystemPrompt: String? = null,
         conversationModeInjectionIds: Set<Uuid> = emptySet(),
         workspaceId: String? = null,
         workspaceCwd: String? = null,
     ) {
+        val visibleTools = modelVisibleTools(tools)
         val effectiveSystemPrompt =
             if (assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank()) {
                 conversationSystemPrompt
@@ -1051,7 +952,7 @@ class GenerationHandler(
                 appendLine()
                 append(tool.systemPrompt(model, promptMessages))
             }
-            val parallelTools = tools.filter { it.supportsParallelCalls }.map { it.name }
+            val parallelTools = visibleTools.filter { it.supportsParallelCalls }.map { it.name }
             if (parallelTools.isNotEmpty()) {
                 appendLine()
                 append("Issue independent calls to these tools together in one response: ")
@@ -1059,18 +960,27 @@ class GenerationHandler(
                 append(". Wait for earlier results before issuing dependent calls. File writes, edits, shell commands and other tools execute in order.")
             }
         }
-        // 全局 token 预算替代助手旧的消息条数裁剪。原聊天节点始终保留。
-        val requestMessages = if (aggregateRequest) aggregateRequestMessages(messages, model.id) else messages
-        val contextMessages = projectChatImageContext(projectWebSearchContent(
-            requestMessages.map { it.withoutCodemodeTrace() },
-        ), supportsImages = me.rerere.ai.provider.Modality.IMAGE in model.inputModalities)
+        var requestTimeline: MemoryTimeline? = null
         suspend fun buildContextPrompt(blocks: List<ContextBlock>): LogicalPrompt {
             val safeBlocks = memorySafeContextBlocks(messages, blocks, memoryMode)
+            val timeline = if (memoryMode == MemoryMode.ORDINARY && messages.isNotEmpty()) {
+                prepareMemoryTimeline(
+                    messages, memorySnapshot, memoryContextScope,
+                    safeBlocks.map { it.id.toString() }.sorted().joinToString(":"),
+                )
+            } else null
+            requestTimeline = timeline
             val transformed = transformContextBlockInput(buildList {
                 add(UIMessage.system(prompt = stableSystemPrompt).copy(isSynthetic = true))
-                addAll(contextMessages)
+                addAll(timeline?.messages ?: messages)
             }, safeBlocks) { projected ->
-                val input = projectMemoryMessages(projected, memoryMode)
+                val timelineMessages = timeline?.let { projectMemoryTimeline(projected, it) } ?: projected
+                val requestMessages = if (aggregateRequest) aggregateRequestMessages(timelineMessages, model.id) else timelineMessages
+                val contextMessages = projectChatImageContext(projectWebSearchContent(
+                    requestMessages.map { it.withoutCodemodeTrace() },
+                ), supportsImages = me.rerere.ai.provider.Modality.IMAGE in model.inputModalities)
+                val input = projectMemoryMessages(contextMessages, memoryMode)
+                val immutable = timeline?.immutableMessages.orEmpty()
                 input.transforms(
                     transformers = transformers,
                     context = context,
@@ -1081,21 +991,23 @@ class GenerationHandler(
                     processingStatus = processingStatus,
                     workspaceId = workspaceId,
                     workspaceCwd = workspaceCwd,
-                )
+                ).map { immutable[it.id] ?: it }
             }
             val systemMessages = transformed.filter { it.role == MessageRole.SYSTEM }
             return buildMemoryGenerationPrompt(
                 memoryMode = memoryMode,
-                tools = tools,
+                tools = visibleTools,
                 stableSystems = systemMessages.ifEmpty { listOf(UIMessage.system(stableSystemPrompt)) },
                 conversationMessages = transformed.filter { it.role != MessageRole.SYSTEM },
                 additionalContextMessages = additionalContextMessages.map { it.withoutCodemodeTrace() },
                 memorySnapshot = memorySnapshot,
-                claudeMemoryCacheBlocks = claudeMemoryCacheBlocks,
-                memoryDelta = memoryDelta,
-                claudeMemoryPatches = claudeMemoryPatches,
-                appendOnlyMemory = provider !is ProviderSetting.Claude,
-            )
+                claudeMemoryCacheBlocks = null,
+                memoryDelta = emptyList(),
+                claudeMemoryPatches = emptyList(),
+                memoryTimeline = timeline,
+            ).withToolValidationFeedback().let { prompt ->
+                if (concludeToolRecovery) prompt.withToolValidationConclusion() else prompt
+            }
         }
         // 唯一请求入口：普通发送、重新生成和每一轮工具续跑均遵循全局压缩开关。
         val compaction = prepareContextBlockPrompt(
@@ -1119,12 +1031,13 @@ class GenerationHandler(
             },
         )
         val usedBlocks = compaction.activeBlocks
+        val requestOriginals = requestTimeline?.messages ?: messages
         val committedPrompt = committedContextBlockPrompt(
-            compaction.prompt, messages, usedBlocks, onContextBlocksCommitted,
+            compaction.prompt, requestOriginals, usedBlocks, onContextBlocksCommitted,
         )
         val internalMessages = committedPrompt.toMessages()
 
-        val cacheSessionKey = conversationPromptCacheKey(assistant.id.toString(), sourceConversation.id.toString())
+        val cacheSessionKey = conversationSessionId(assistant.id.toString(), sourceConversation.id.toString())
         var cacheSnapshot: PromptCacheSnapshot? = null
         val cacheDiagnostics = chatLogStore.requestDiagnostics(model, provider, cacheSessionKey)
         val params = TextGenerationParams(
@@ -1132,7 +1045,8 @@ class GenerationHandler(
             temperature = assistant.temperature,
             topP = assistant.topP,
             maxTokens = assistant.maxTokens,
-            tools = tools,
+            tools = visibleTools,
+            allowToolCalls = !concludeToolRecovery,
             reasoningLevel = assistant.reasoningLevel,
             customHeaders = buildList {
                 addAll(assistant.customHeaders)
@@ -1143,7 +1057,7 @@ class GenerationHandler(
                 addAll(model.customBodies)
             },
             logicalPrompt = committedPrompt,
-            promptCacheKey = cacheSessionKey,
+            openAiSessionId = cacheSessionKey,
             onPromptCacheSnapshot = if (chatLogStore.cacheDiagnosticsEnabled) { snapshot -> cacheSnapshot = snapshot } else null,
             cacheDiagnostics = cacheDiagnostics,
             cacheAssistantSettingsSource = if (chatLogStore.cacheDiagnosticsEnabled) json.encodeToString(assistant) else null,
@@ -1163,7 +1077,7 @@ class GenerationHandler(
         ) else null
         var outputStarted = outputAlreadyStarted
         val orderedRoutes = if (outputAlreadyStarted) listOf(model) else chatRouteCooldowns.ordered(routeCandidates, model)
-        val baselineMessages = messages
+        val baselineMessages = requestOriginals
         suspend fun request(candidate: Model): List<UIMessage> {
             onRouteSelected(candidate)
             val actualProvider = if (failoverActive) {
@@ -1194,7 +1108,7 @@ class GenerationHandler(
                     retryPolicy = policy,
                     resumeOnRetry = settings.autoRetryResumeEnabled,
                     attemptBudget = budget,
-                    retryAllowed = { !failoverActive || outputStarted ||
+                    retryAllowed = { if (aggregateRequest) outputStarted else !failoverActive || outputStarted ||
                         (checkNotNull(budget).attempts - startedAttempts) < attemptsBeforeSwitch },
                     onRetryStatus = { status ->
                         processingStatus.value = when (status) {
@@ -1271,15 +1185,16 @@ class GenerationHandler(
         val fullText = textParts.joinToString("\n") { it.text }
         val preview = fullText.take(TOOL_OUTPUT_PREVIEW_CHARS)
         val safeId = toolCallId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120)
-        val relativePath = ".rikkahub/tool_outputs/$safeId.txt"
+        val relativePath = ".tmp/tool-outputs/${safeId}-${Uuid.random()}.txt"
         val saved = try {
             if (assistantId == null || conversationId == null) return output
             workspaceAccessGate.withWorkspaceAccess(assistantId, conversationId, workspaceId) {
-                workspaceRepository.writeText(
+                workspaceRepository.importFile(
                     id = workspaceId,
-                    path = relativePath,
-                    text = fullText,
-                    overwrite = true,
+                    area = me.rerere.workspace.WorkspaceStorageArea.FILES,
+                    destinationPath = relativePath.substringBeforeLast('/'),
+                    fileName = relativePath.substringAfterLast('/'),
+                    inputStream = fullText.byteInputStream(Charsets.UTF_8),
                 )
             }
         } catch (error: Throwable) {
@@ -1294,8 +1209,7 @@ class GenerationHandler(
                 buildString {
                     appendLine("[Tool output truncated: $totalChars characters total]")
                     appendLine("Full output saved to: $absolutePath")
-                    appendLine("Use shell to read: `cat $absolutePath`")
-                    appendLine("Use shell to search: `grep \"pattern\" $absolutePath`")
+                    appendLine("Read inside codemode with await tools.workspace_read_file({path: ${JsonPrimitive(absolutePath)}, offset: 0, limit: 1000}). Return one page with offset, nextOffset, hasMore and text. If codemode truncates output, retry the same offset with a smaller limit or a larger max_output_tokens budget. Continue with nextOffset only after receiving a complete page while hasMore is true.")
                     appendLine()
                     append(preview)
                 }

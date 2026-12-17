@@ -22,6 +22,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import me.rerere.ai.core.invocationParameters
+import me.rerere.ai.core.invocationDescription
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
@@ -35,13 +37,12 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.isInterruptedReasoning
 import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.provider.withPromptCacheKey
 import me.rerere.ai.provider.CacheRequestOutcome
 import me.rerere.ai.provider.observe
 import me.rerere.ai.provider.PromptCacheApi
 import me.rerere.ai.provider.observePromptCacheRequest
-import me.rerere.ai.provider.withSessionAffinity
 import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.provider.stream.asStreamFailure
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
 import me.rerere.ai.registry.ModelRegistry
@@ -61,6 +62,7 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.httpResponseFailure
 import me.rerere.ai.util.json
+import me.rerere.ai.provider.enforceToolCallPolicy
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.stringSafe
@@ -99,6 +101,7 @@ class ResponseAPI(
         val request = Request.Builder()
             .url("${providerSetting.baseUrl}/responses")
             .headers(params.customHeaders.toHeaders())
+            .withOpenAISessionAffinity(params, responses = true)
             .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
             .addHeader(
                 "Authorization",
@@ -106,7 +109,6 @@ class ResponseAPI(
             )
             .addHeader("Content-Type", "application/json")
             .configureReferHeaders(providerSetting.baseUrl)
-            .withSessionAffinity(providerSetting, params)
             .build()
 
         Log.i(TAG, "generateText: ${json.encodeToString(requestBody)}")
@@ -145,13 +147,13 @@ class ResponseAPI(
         val request = Request.Builder()
             .url("${providerSetting.baseUrl}/responses")
             .headers(params.customHeaders.toHeaders())
+            .withOpenAISessionAffinity(params, responses = true)
             .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
             .addHeader(
                 "Authorization",
                 "Bearer ${keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())}"
             )
             .configureReferHeaders(providerSetting.baseUrl)
-            .withSessionAffinity(providerSetting, params)
             .build()
 
         Log.i(TAG, "streamText: ${json.encodeToString(requestBody)}")
@@ -183,7 +185,7 @@ class ResponseAPI(
                 Log.d(TAG, "onEvent: $id/$type $data")
                 cacheCall?.wireEvent(data, type, id)
                 try {
-                    val result = decoder.accept(SseEvent(id = id, event = type, data = data))
+                    val result = decoder.decode(SseEvent(id = id, event = type, data = data))
                     sendChunks(result.chunks)
                     if (result.completed) {
                         cacheCall?.finish(CacheRequestOutcome.SUCCESS)
@@ -217,7 +219,7 @@ class ResponseAPI(
                 } finally {
                     // 错误体不是 JSON（例如网关的 HTML 错误页）时也得报错，
                     // 拿 null 关流会变成空回复，上层看不到任何异常。
-                    val failure = exception ?: httpResponseFailure(response, bodyRaw)
+                    val failure = (exception ?: httpResponseFailure(response, bodyRaw)).asStreamFailure()
                     cacheCall?.finish(CacheRequestOutcome.FAILED, failure)
                     close(failure)
                 }
@@ -305,14 +307,15 @@ class ResponseAPI(
                 putJsonArray("tools") {
                     if (useFunctionTools) {
                         params.tools.forEach { tool ->
+                            val parameterSchema = tool.invocationParameters()
                             add(buildJsonObject {
                                 put("type", "function")
                                 put("name", tool.name)
-                                put("description", tool.description)
+                                put("description", tool.invocationDescription())
                                 put(
                                     "parameters",
                                     json.encodeToJsonElement(
-                                        tool.parameters()
+                                        parameterSchema
                                     )
                                 )
                             })
@@ -339,7 +342,9 @@ class ResponseAPI(
                     }
                 }
             }
-        }.mergeCustomBody(params.customBody).withPromptCacheKey(providerSetting, params)
+        }.mergeCustomBody(params.customBody)
+            .withOpenAIPromptCacheKey(params)
+            .enforceToolCallPolicy(params, PromptCacheApi.RESPONSES)
             .observePromptCacheRequest(params, PromptCacheApi.RESPONSES)
     }
 

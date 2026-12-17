@@ -68,7 +68,6 @@ class ClaudePromptCacheRequestTest {
             listOf(me.rerere.ai.provider.CacheBoundary.SYSTEM_END, me.rerere.ai.provider.CacheBoundary.MEMORY_END, me.rerere.ai.provider.CacheBoundary.HISTORY_END, me.rerere.ai.provider.CacheBoundary.CURRENT_END),
             snapshot!!.appliedBoundaries,
         )
-        assertFalse(snapshot!!.cacheKeySent)
         buildRequest(ProviderSetting.Claude(promptCaching = false), prompt.toMessages(), params)
         assertTrue(snapshot!!.appliedBoundaries.isEmpty())
         buildRequest(ProviderSetting.Claude(promptCaching = true), prompt.toMessages(), params.copy(

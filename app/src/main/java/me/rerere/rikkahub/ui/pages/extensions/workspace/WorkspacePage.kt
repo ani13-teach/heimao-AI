@@ -60,6 +60,8 @@ fun WorkspacePage(vm: WorkspaceVM = koinViewModel()) {
     val navController = LocalNavController.current
     val workspaces by vm.workspaces.collectAsStateWithLifecycle()
     val deleteFailure by vm.deleteFailure.collectAsStateWithLifecycle()
+    val operationError by vm.operationError.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<WorkspaceEntity?>(null) }
@@ -75,7 +77,7 @@ fun WorkspacePage(vm: WorkspaceVM = koinViewModel()) {
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showAddDialog = true }) {
+            FloatingActionButton(onClick = { vm.dismissOperationError(); showAddDialog = true }) {
                 Icon(HugeIcons.Add01, contentDescription = null)
             }
         },
@@ -96,7 +98,7 @@ fun WorkspacePage(vm: WorkspaceVM = koinViewModel()) {
             items(workspaces, key = { it.id }) { workspace ->
                 WorkspaceCard(
                     workspace = workspace,
-                    onRename = { editTarget = workspace },
+                    onRename = { vm.dismissOperationError(); editTarget = workspace },
                     onDelete = { deleteTarget = workspace },
                     onOpen = { navController.navigate(Screen.WorkspaceDetail(workspace.id)) },
                 )
@@ -108,11 +110,15 @@ fun WorkspacePage(vm: WorkspaceVM = koinViewModel()) {
         EditWorkspaceDialog(
             title = stringResource(R.string.workspace_page_create),
             initialName = "",
+            busy = busy,
+            error = operationError,
             existingNames = workspaces.map { it.name.trim() }.toSet(),
             onDismiss = { showAddDialog = false },
             onConfirm = { name ->
-                vm.create(name)
-                showAddDialog = false
+                vm.create(name) { created ->
+                    showAddDialog = false
+                    navController.navigate(Screen.WorkspaceDetail(created.id))
+                }
             },
         )
     }
@@ -121,11 +127,12 @@ fun WorkspacePage(vm: WorkspaceVM = koinViewModel()) {
         EditWorkspaceDialog(
             title = stringResource(R.string.workspace_page_rename),
             initialName = workspace.name,
+            busy = busy,
+            error = operationError,
             existingNames = workspaces.filter { it.id != workspace.id }.map { it.name.trim() }.toSet(),
             onDismiss = { editTarget = null },
             onConfirm = { name ->
-                vm.rename(workspace, name)
-                editTarget = null
+                vm.rename(workspace, name) { editTarget = null }
             },
         )
     }
@@ -283,6 +290,8 @@ private fun EditWorkspaceDialog(
     title: String,
     initialName: String,
     existingNames: Set<String>,
+    busy: Boolean = false,
+    error: String? = null,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
@@ -291,7 +300,7 @@ private fun EditWorkspaceDialog(
     val isDuplicate = trimmedName.isNotEmpty() && trimmedName in existingNames
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(title) },
         text = {
             OutlinedTextField(
@@ -300,8 +309,9 @@ private fun EditWorkspaceDialog(
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text(stringResource(R.string.workspace_page_name)) },
                 singleLine = true,
-                isError = isDuplicate,
-                supportingText = if (isDuplicate) {
+                enabled = !busy,
+                isError = isDuplicate || error != null,
+                supportingText = if (error != null) { { Text(error) } } else if (isDuplicate) {
                     { Text(stringResource(R.string.workspace_page_name_duplicate)) }
                 } else null,
             )
@@ -309,13 +319,13 @@ private fun EditWorkspaceDialog(
         confirmButton = {
             TextButton(
                 onClick = { onConfirm(trimmedName) },
-                enabled = name.isNotBlank() && !isDuplicate,
+                enabled = !busy && name.isNotBlank() && !isDuplicate,
             ) {
                 Text(stringResource(R.string.common_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !busy) {
                 Text(stringResource(R.string.common_cancel))
             }
         },

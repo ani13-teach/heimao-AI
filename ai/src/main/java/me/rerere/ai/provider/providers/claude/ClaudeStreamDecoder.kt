@@ -3,6 +3,7 @@ package me.rerere.ai.provider.providers.claude
 import android.util.Log
 import java.io.IOException
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -36,8 +37,10 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
         if (event.data == "[DONE]") return DecodeResult(finish(), completed = true)
 
         val dataJson = json.parseToJsonElement(event.data).jsonObject
-        if (event.event == "error") {
-            throw (dataJson["error"] ?: dataJson).parseErrorDetail()
+        if (event.event == "error" || dataJson["error"]?.let { it !is JsonNull } == true ||
+            dataJson["type"]?.jsonPrimitive?.contentOrNull == "error"
+        ) {
+            throw (dataJson["error"]?.takeUnless { it is JsonNull } ?: dataJson).parseErrorDetail()
         }
 
         dataJson["message"]?.jsonObject?.let { message ->

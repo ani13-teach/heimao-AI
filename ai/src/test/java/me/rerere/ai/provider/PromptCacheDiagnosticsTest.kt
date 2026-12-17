@@ -76,10 +76,9 @@ class PromptCacheDiagnosticsTest {
         val custom = listOf(CustomBody("messages", JsonArray(emptyList())))
         val first = snapshot(custom = custom)
         assertEquals(setOf(PromptCacheSection.CUSTOM_PROMPT), first.sections.keys)
-        val body = buildJsonObject { put("messages", JsonArray(listOf(JsonPrimitive("changed")))); put("prompt_cache_key", "opaque") }
+        val body = buildJsonObject { put("messages", JsonArray(listOf(JsonPrimitive("changed")))) }
         val second = snapshot(body = body, custom = custom)
         assertNotEquals(first.sections, second.sections)
-        assertTrue(second.cacheKeySent)
         assertSame(wire, wire.observePromptCacheRequest(TextGenerationParams(Model()), PromptCacheApi.GEMINI))
         assertSame(wire, wire.observePromptCacheRequest(TextGenerationParams(Model(), onPromptCacheSnapshot = { error("log failure") }), PromptCacheApi.GEMINI))
     }

@@ -20,6 +20,7 @@ data class TokenUsage(
     /** Null for legacy data; false when usage omitted cache counters. */
     val cacheUsageReported: Boolean? = null,
     val cacheReadReported: Boolean? = null,
+    val cacheWriteReported: Boolean? = null,
 )
 
 /** Normalized usage shape used by diagnostics before it is projected to [TokenUsage]. */
@@ -58,6 +59,7 @@ object UsageNormalizer {
             model = model,
             cacheUsageReported = cacheReadTokens != null || cacheWriteTokens != null,
             cacheReadReported = cacheReadTokens != null,
+            cacheWriteReported = cacheWriteTokens != null,
         )
     }
 
@@ -123,5 +125,6 @@ fun TokenUsage?.merge(other: TokenUsage): TokenUsage {
         model = other.model ?: this?.model,
         cacheUsageReported = mergeCacheUsageReported(this?.cacheUsageReported, other.cacheUsageReported),
         cacheReadReported = mergeCacheUsageReported(this?.cacheReadReported, other.cacheReadReported),
+        cacheWriteReported = mergeCacheUsageReported(this?.cacheWriteReported, other.cacheWriteReported),
     )
 }

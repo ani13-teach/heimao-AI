@@ -26,9 +26,11 @@ class WebSearchContentTest {
         put("request_id", "request")
     }
 
-    private fun message(name: String, payload: String) = UIMessage.assistant("").copy(parts = listOf(
-        UIMessagePart.Tool("call", name, "{\"query\":\"plans\"}", listOf(UIMessagePart.Text(payload))),
-    ))
+    private fun message(name: String, payload: String) = UIMessage.assistant("").copy(
+        createdAt = kotlinx.datetime.LocalDateTime(2026, 1, 1, 0, 0), parts = listOf(
+            UIMessagePart.Tool("call", name, "{\"query\":\"plans\"}", listOf(UIMessagePart.Text(payload))),
+        ),
+    )
 
     private fun output(message: UIMessage) = (message.getTools().single().output.single() as UIMessagePart.Text).text
     private fun simplified(name: String, payload: JsonObject) =

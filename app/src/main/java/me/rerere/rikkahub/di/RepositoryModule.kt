@@ -82,7 +82,7 @@ val repositoryModule = module {
     }
 
     single {
-        WorkspaceRepository(get(), get(), get(), get(), get(), get(), get(), get(), get())
+        WorkspaceRepository(get(), get(), get(), get(), get(), get(), get(), get())
     }
 
     // The plan service only needs the environment-side half of a plan; binding the interface keeps

@@ -5,6 +5,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 
 internal fun requireWorkspaceManifestVersion(text: String, json: Json, format: String) {
@@ -23,15 +24,20 @@ internal fun requireWorkspaceManifestVersion(text: String, json: Json, format: S
     }
 }
 
+internal fun requireFullWorkspaceManifestEntry(first: ZipEntry) {
+    require(first.name != "incremental.json") { "仅支持完整备份，请选择完整备份文件" }
+    require(!first.isDirectory && first.name == "manifest.json") {
+        "Workspace manifest must be the first ZIP entry"
+    }
+}
+
 internal fun requireCurrentWorkspaceArchive(file: File, json: Json, maxManifestBytes: Long, budget: WorkspaceArchiveBudget? = null) {
     require(!WorkspaceArchiveEncryption.inspect(file).isEncrypted) {
         "Encrypted legacy workspace archives are not supported"
     }
     ZipInputStream(file.inputStream().buffered()).use { zip ->
         val first = zip.nextEntry ?: error("Workspace archive is empty")
-        require(!first.isDirectory && first.name == "manifest.json") {
-            "Legacy workspace archives without a v2 manifest are not supported"
-        }
+        requireFullWorkspaceManifestEntry(first)
         val output = java.io.ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         while (true) {

@@ -22,6 +22,7 @@ import org.koin.core.context.GlobalContext
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -97,12 +98,10 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
             )
             migrated.close()
             source.copyTo(File(staging, "rikka_hub.db"), overwrite = true)
-            writeLegacyDatabaseArchive(
-                archive = archive,
-                main = File(staging, "rikka_hub.db"),
+            me.rerere.rikkahub.data.workspace.writePortableDatabaseArchiveForTest(
+                archive, File(staging, "rikka_hub.db"), AppDatabase.CURRENT_VERSION,
             )
-
-            GlobalContext.get().get<WorkspaceArchiveService>().verifyBackupFile(archive, allowLegacy = true)
+            GlobalContext.get().get<WorkspaceArchiveService>().verifyBackupFile(archive)
         } finally {
             context.deleteDatabase(databaseName)
             archive.delete()
@@ -120,7 +119,7 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
         val archive = File(staging, "legacy-malformed-schema31.zip")
         try {
             helper.createDatabase(databaseName, 27).close()
-            openRoomDatabase(context, source).close()
+            openRoomDatabase(context, source).apply { openHelper.writableDatabase }.close()
             openRequeryDatabase(context, source).use { database ->
                 database.execSQL(
                     """
@@ -138,9 +137,8 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
                 database.execSQL("CREATE TABLE restore_attack (payload TEXT NOT NULL)")
             }
             source.copyTo(File(staging, "rikka_hub.db"), overwrite = true)
-            writeLegacyDatabaseArchive(
-                archive = archive,
-                main = File(staging, "rikka_hub.db"),
+            me.rerere.rikkahub.data.workspace.writePortableDatabaseArchiveForTest(
+                archive, File(staging, "rikka_hub.db"), AppDatabase.CURRENT_VERSION,
             )
 
             val failure = runCatching {
@@ -150,6 +148,7 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
                 )
             }.exceptionOrNull()
             assertTrue("Unknown schema object was accepted", failure != null)
+            assertTrue(failure?.message.orEmpty().contains("restore_attack"))
         } finally {
             context.deleteDatabase(databaseName)
             archive.delete()
@@ -185,7 +184,7 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
     }
 
     @Test
-    fun legacyArchiveWithSchema27WalAndShmPassesTheProductionArchiveGate() {
+    fun legacyArchiveWithSchema27WalAndShmIsRejectedWithoutManifest() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val databaseName = "legacy-archive-schema27-${System.nanoTime()}"
         val source = context.getDatabasePath(databaseName)
@@ -236,7 +235,9 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
             }
 
             val service = GlobalContext.get().get<WorkspaceArchiveService>()
-            service.verifyBackupFile(archive, allowLegacy = true)
+            assertThrows(IllegalArgumentException::class.java) {
+                service.verifyBackupFile(archive, allowLegacy = true)
+            }.also { assertTrue(it.message.orEmpty().contains("v2 manifest")) }
         } finally {
             context.deleteDatabase(databaseName)
             archive.delete()
@@ -245,7 +246,7 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
     }
 
     @Test
-    fun legacyFtsRoleSchemaWithMessageDataPassesProductionArchiveGate() {
+    fun legacyFtsRoleArchiveIsRejectedWithoutManifest() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val databaseName = "legacy-fts-role-${System.nanoTime()}"
         val source = context.getDatabasePath(databaseName)
@@ -305,7 +306,9 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
                 wal = File(staging, "rikka_hub-wal"),
                 shm = File(staging, "rikka_hub-shm"),
             )
-            GlobalContext.get().get<WorkspaceArchiveService>().verifyBackupFile(archive, allowLegacy = true)
+            assertThrows(IllegalArgumentException::class.java) {
+                GlobalContext.get().get<WorkspaceArchiveService>().verifyBackupFile(archive, allowLegacy = true)
+            }.also { assertTrue(it.message.orEmpty().contains("v2 manifest")) }
 
             SQLiteDatabase.openDatabase(source.path, null, SQLiteDatabase.OPEN_READONLY).use { database ->
                 database.rawQuery("SELECT COUNT(*) FROM message_node", null).use { cursor ->
@@ -321,7 +324,7 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
     }
 
     @Test
-    fun emptyCurrentFtsIsRebuiltFromLegacyMessageRows() {
+    fun emptyFtsArchiveIsRejectedWithoutManifest() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val databaseName = "legacy-fts-empty-${System.nanoTime()}"
         val source = context.getDatabasePath(databaseName)
@@ -382,7 +385,9 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
                 wal = File(staging, "rikka_hub-wal"),
                 shm = File(staging, "rikka_hub-shm"),
             )
-            GlobalContext.get().get<WorkspaceArchiveService>().verifyBackupFile(archive, allowLegacy = true)
+            assertThrows(IllegalArgumentException::class.java) {
+                GlobalContext.get().get<WorkspaceArchiveService>().verifyBackupFile(archive, allowLegacy = true)
+            }.also { assertTrue(it.message.orEmpty().contains("v2 manifest")) }
         } finally {
             context.deleteDatabase(databaseName)
             archive.delete()
@@ -455,6 +460,7 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
                     Migration_28_29,
                     Migration_29_30,
                     Migration_30_31,
+                    Migration_31_32,
                 )
                 .build()
             migrated.openHelper.writableDatabase
@@ -463,7 +469,7 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
             SQLiteDatabase.openDatabase(combined.path, null, SQLiteDatabase.OPEN_READONLY).use { database ->
                 database.rawQuery("PRAGMA user_version", null).use { cursor ->
                     assertTrue(cursor.moveToFirst())
-                    assertEquals(31, cursor.getInt(0))
+                    assertEquals(AppDatabase.CURRENT_VERSION, cursor.getInt(0))
                 }
                 database.rawQuery(
                     "SELECT runtime_metadata FROM workspaces WHERE id = 'workspace-legacy'",
@@ -503,6 +509,7 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
                 Migration_28_29,
                 Migration_29_30,
                 Migration_30_31,
+                Migration_31_32,
             )
             .openHelperFactory(
                 RequerySQLiteOpenHelperFactory(

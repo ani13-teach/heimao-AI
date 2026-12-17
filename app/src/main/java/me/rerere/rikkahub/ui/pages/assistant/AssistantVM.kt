@@ -24,6 +24,8 @@ import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.workspace.AssistantWorkspaceBindingCoordinator
 import me.rerere.rikkahub.data.workspace.AssistantWorkspaceBindingResult
 import me.rerere.rikkahub.ui.workspace.mergeAssistantSnapshot
+import me.rerere.rikkahub.utils.reorderedByKeys
+import kotlin.uuid.Uuid
 
 sealed interface WorkspaceCatalogUiState {
     data object Loading : WorkspaceCatalogUiState
@@ -58,6 +60,18 @@ class AssistantVM(
                     assistantTags = settings.assistantTags,
                 )
             }
+        }
+    }
+
+    suspend fun reorderAssistants(order: List<Uuid>) {
+        settingsStore.transformLatest { current ->
+            current.copy(assistants = current.assistants.reorderedByKeys(order) { it.id })
+        }
+    }
+
+    suspend fun reorderAssistantTags(order: List<Uuid>) {
+        settingsStore.transformLatest { current ->
+            current.copy(assistantTags = current.assistantTags.reorderedByKeys(order) { it.id })
         }
     }
 

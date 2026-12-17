@@ -26,7 +26,6 @@ data class PromptCacheDiagnostic(
     val changes: Map<PromptCacheSection, PromptCacheChange> = emptyMap(),
     val appliedBoundaries: List<CacheBoundary> = emptyList(),
     val layoutSkipped: Boolean = false,
-    val cacheKeySent: Boolean = false,
 )
 
 /** Process-local keyed fingerprints cannot be tested against guessed text after log export. */
@@ -35,7 +34,6 @@ data class PromptCacheSnapshot(
     val sections: Map<PromptCacheSection, List<String>>,
     val appliedBoundaries: List<CacheBoundary>,
     val layoutSkipped: Boolean,
-    val cacheKeySent: Boolean,
 )
 
 class PromptCacheTracker(private val maxEntries: Int = 64) {
@@ -62,12 +60,22 @@ class PromptCacheTracker(private val maxEntries: Int = 64) {
             changes = changes,
             appliedBoundaries = snapshot.appliedBoundaries,
             layoutSkipped = snapshot.layoutSkipped,
-            cacheKeySent = snapshot.cacheKeySent,
         )
     }
 
     @Synchronized
     fun clear() = previous.clear()
+}
+
+internal fun ByteArray.promptCacheHex(): String {
+    val digits = "0123456789abcdef"
+    val chars = CharArray(size * 2)
+    forEachIndexed { index, byte ->
+        val value = byte.toInt() and 0xff
+        chars[index * 2] = digits[value ushr 4]
+        chars[index * 2 + 1] = digits[value and 0x0f]
+    }
+    return String(chars)
 }
 
 private object PromptFingerprints {
@@ -137,8 +145,5 @@ private fun JsonObject.promptCacheSnapshot(
         sections = sections,
         appliedBoundaries = appliedBoundaries,
         layoutSkipped = layoutSkipped,
-        cacheKeySent = listOf("prompt_cache_key", "promptCacheKey").any {
-            (this[it] as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true
-        },
     )
 }

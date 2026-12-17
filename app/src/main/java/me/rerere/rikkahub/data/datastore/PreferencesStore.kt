@@ -84,6 +84,11 @@ internal fun Preferences.readChatLogCategories(): Set<ChatLogCategory> =
         ?.let { runCatching { ChatLogLevel.valueOf(it) }.getOrNull() }
         ?: ChatLogLevel.ALL).categories
 
+internal fun Preferences.readSettingsItemOrder(): List<String> =
+    this[SettingsStore.SETTINGS_ITEM_ORDER]?.let {
+        JsonInstant.decodeFromString<List<String>>(it)
+    }.orEmpty().normalizedSettingsItemOrder()
+
 internal fun MutablePreferences.writeSettings(settings: Settings) {
     val compressionError = validateContextCompressionSettings(
         settings.autoCompressionThresholdTokens,
@@ -95,6 +100,7 @@ internal fun MutablePreferences.writeSettings(settings: Settings) {
     this[SettingsStore.THEME_ID] = settings.themeId
     this[SettingsStore.CUSTOM_THEMES] = JsonInstant.encodeToString(settings.customThemes)
     this[SettingsStore.DISPLAY_SETTING] = JsonInstant.encodeToString(settings.displaySetting)
+    this[SettingsStore.SETTINGS_ITEM_ORDER] = JsonInstant.encodeToString(settings.settingsItemOrder.normalizedSettingsItemOrder())
     this[SettingsStore.CHAT_LOG_LEVEL] = settings.chatLogLevel.name
     this[SettingsStore.CHAT_LOG_CATEGORIES] = settings.chatLogCategories.map { it.name }.toSet()
     this[SettingsStore.AUTO_RETRY_ENABLED] = settings.autoRetryEnabled
@@ -137,6 +143,7 @@ internal fun MutablePreferences.writeSettings(settings: Settings) {
     this[SettingsStore.AUTO_COMPRESSION_TARGET_TOKENS] = settings.autoCompressionTargetTokens
 
     this[SettingsStore.PROVIDERS] = JsonInstant.encodeToString(settings.providers)
+    this[SettingsStore.MODEL_HISTORY] = JsonInstant.encodeToString(settings.modelHistory)
     this[SettingsStore.DELETED_DEFAULT_PROVIDER_IDS] = JsonInstant.encodeToString(settings.deletedDefaultProviderIds)
 
     this[SettingsStore.ASSISTANTS] = JsonInstant.encodeToString(settings.assistants)
@@ -178,6 +185,7 @@ class SettingsStore(
         val THEME_ID = stringPreferencesKey("theme_id")
         val CUSTOM_THEMES = stringPreferencesKey("custom_themes")
         val DISPLAY_SETTING = stringPreferencesKey("display_setting")
+        val SETTINGS_ITEM_ORDER = stringPreferencesKey("settings_item_order")
         val CHAT_LOG_LEVEL = stringPreferencesKey("chat_log_level")
         val CHAT_LOG_CATEGORIES = stringSetPreferencesKey("chat_log_categories")
 
@@ -219,6 +227,7 @@ class SettingsStore(
 
         // 提供商
         val PROVIDERS = stringPreferencesKey("providers")
+        val MODEL_HISTORY = stringPreferencesKey("model_history")
         val DELETED_DEFAULT_PROVIDER_IDS = stringPreferencesKey("deleted_default_provider_ids")
 
         // 助手
@@ -304,6 +313,7 @@ class SettingsStore(
                     JsonInstant.decodeFromString(it)
                 } ?: emptyList(),
                 providers = JsonInstant.decodeFromString(preferences[PROVIDERS] ?: "[]"),
+                modelHistory = JsonInstant.decodeFromString(preferences[MODEL_HISTORY] ?: "[]"),
                 deletedDefaultProviderIds = JsonInstant.decodeFromString(preferences[DELETED_DEFAULT_PROVIDER_IDS] ?: "[]"),
                 assistants = JsonInstant.decodeFromString(preferences[ASSISTANTS] ?: "[]"),
                 dynamicColor = preferences[DYNAMIC_COLOR] != false,
@@ -312,6 +322,7 @@ class SettingsStore(
                     JsonInstant.decodeFromString(it)
                 } ?: emptyList(),
                 displaySetting = JsonInstant.decodeFromString(preferences[DISPLAY_SETTING] ?: "{}"),
+                settingsItemOrder = preferences.readSettingsItemOrder(),
                 chatLogLevel = preferences[CHAT_LOG_LEVEL]
                     ?.let { runCatching { ChatLogLevel.valueOf(it) }.getOrNull() }
                     ?: ChatLogLevel.ALL,
@@ -417,7 +428,7 @@ class SettingsStore(
     /** Serializes runtime writers and applies [transform] to the latest persisted value. */
     suspend fun transformLatest(transform: (Settings) -> Settings): Settings = writeMutex.withLock {
         val current = readPersistedSettingsFailFast()
-        val updated = transform(current)
+        val updated = transform(current).preservingModelHistoryFrom(current)
         if (updated == current) return@withLock current
         require(!updated.init) { "Cannot persist dummy settings" }
         dataStore.edit { preferences ->
@@ -605,6 +616,7 @@ data class Settings(
     val themeId: String = PresetThemes[0].id,
     val customThemes: List<CustomTheme> = emptyList(),
     val displaySetting: DisplaySetting = DisplaySetting(),
+    val settingsItemOrder: List<String> = DEFAULT_SETTINGS_ITEM_ORDER,
     /** 用于读取旧版备份；记录范围由 [chatLogCategories] 决定。 */
     val chatLogLevel: ChatLogLevel = ChatLogLevel.ALL,
     val chatLogCategories: Set<ChatLogCategory> = chatLogLevel.categories,
@@ -654,6 +666,7 @@ data class Settings(
     val autoCompressionTargetTokens: Int = DEFAULT_AUTO_COMPRESSION_TARGET_TOKENS,
     val assistantId: Uuid = DEFAULT_ASSISTANT_ID,
     val providers: List<ProviderSetting> = DEFAULT_PROVIDERS,
+    val modelHistory: List<HistoricalModel> = emptyList(),
     val deletedDefaultProviderIds: Set<Uuid> = emptySet(),
     val assistants: List<Assistant> = DEFAULT_ASSISTANTS,
     val assistantTags: List<Tag> = emptyList(),

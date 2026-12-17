@@ -347,6 +347,52 @@ class AggregateGenerationTest {
         assertFalse(canSwitchAggregateModel(CancellationException("stop")))
     }
 
+    @Test fun `aggregate switches before output and resumes the same model after output`() = runBlocking {
+        val configuration = settings.copy(
+            autoRetryEnabled = true, autoRetryResumeEnabled = true,
+            autoRetryIntervalSeconds = 1, autoRetryMaxAttempts = 3,
+        )
+        val prompt = listOf(UIMessage.user("hello"))
+        var draft = prompt
+        var outputStarted = false
+        var callsOnSecondModel = 0
+        val attempts = mutableListOf<Model>()
+        val requests = mutableListOf<List<UIMessage>>()
+        val result = runWithAggregateModels(listOf(a, b, c), outputStarted = { outputStarted }, label = { it.modelId }) { model ->
+            val provider = object : Provider<ProviderSetting> {
+                override suspend fun listModels(providerSetting: ProviderSetting) = emptyList<Model>()
+                override suspend fun generateText(providerSetting: ProviderSetting, messages: List<UIMessage>, params: TextGenerationParams): TextGenerationResult = error("stream only")
+                override suspend fun streamText(providerSetting: ProviderSetting, messages: List<UIMessage>, params: TextGenerationParams): Flow<StreamChunk> = flow {
+                    attempts += model
+                    requests += messages
+                    if (model == a) throw IOException("unavailable before output")
+                    callsOnSecondModel++
+                    if (callsOnSecondModel == 1) {
+                        emit(StreamChunk.TextDelta("text", "draft"))
+                        throw IOException("interrupted after output")
+                    }
+                    emit(StreamChunk.TextDelta("text", " continued"))
+                    emit(StreamChunk.Finish())
+                }
+            }
+            provider.generateTextWithModelTransport(
+                providerSetting = ProviderSetting.OpenAI(), messages = prompt,
+                params = TextGenerationParams(model),
+                retryPolicy = configuration.toRetryPolicy(),
+                resumeOnRetry = configuration.autoRetryResumeEnabled,
+                retryAllowed = { outputStarted },
+                onUpdateMessages = {
+                    draft = it
+                    outputStarted = outputStarted || it.hasGeneratedContentSince(prompt)
+                },
+            )
+        }
+        assertEquals(listOf(a, b, b), attempts)
+        assertEquals("draft continued", result.last().toText())
+        assertEquals(result, draft)
+        assertTrue(requests.last().any { it.toText() == "draft" })
+    }
+
     private fun fakeStream(block: suspend kotlinx.coroutines.flow.FlowCollector<StreamChunk>.() -> Unit) = object : Provider<ProviderSetting> {
         override suspend fun listModels(providerSetting: ProviderSetting) = emptyList<Model>()
         override suspend fun generateText(providerSetting: ProviderSetting, messages: List<UIMessage>, params: TextGenerationParams): TextGenerationResult = error("stream only")

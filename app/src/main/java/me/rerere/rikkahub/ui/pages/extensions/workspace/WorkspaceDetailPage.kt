@@ -1,7 +1,6 @@
 package me.rerere.rikkahub.ui.pages.extensions.workspace
 
 import android.content.Intent
-import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,7 +55,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
-import me.rerere.hugeicons.stroke.ArrowTurnBackward
 import me.rerere.hugeicons.stroke.Bash
 import me.rerere.hugeicons.stroke.ComputerTerminal01
 import me.rerere.hugeicons.stroke.Delete01
@@ -68,14 +66,10 @@ import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.Share08
 import me.rerere.rikkahub.Screen
-import me.rerere.rikkahub.data.db.entity.WorkspaceAuditEvent
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
-import me.rerere.rikkahub.data.db.entity.WorkspaceSnapshotEntity
-import me.rerere.rikkahub.data.db.entity.WorkspaceSnapshotReason
 import me.rerere.rikkahub.data.model.redactWorkspaceUrl
-import me.rerere.rikkahub.data.workspace.WorkspaceSnapshotLimitUiState
-import me.rerere.rikkahub.data.workspace.WorkspaceStorageStats
 import me.rerere.rikkahub.utils.toLocalDateTime
+import me.rerere.rikkahub.data.repository.WorkspaceStorageUsage
 import androidx.compose.ui.res.stringResource
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.nav.BackButton
@@ -96,7 +90,7 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 @Composable
-fun WorkspaceDetailPage(id: String) {
+fun WorkspaceDetailPage(id: String, initialPath: String = "", conversationId: String? = null) {
     val navController = LocalNavController.current
     val vm: WorkspaceDetailVM = koinViewModel(parameters = { parametersOf(id) })
     val state by vm.state.collectAsStateWithLifecycle()
@@ -104,21 +98,19 @@ fun WorkspaceDetailPage(id: String) {
     val scope = rememberCoroutineScope()
     var deleteTarget by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
     var previewImageUri by remember { mutableStateOf<String?>(null) }
-    var restoreTarget by remember { mutableStateOf<WorkspaceSnapshotEntity?>(null) }
-    var deleteSnapshotTarget by remember { mutableStateOf<WorkspaceSnapshotEntity?>(null) }
     val context = LocalContext.current
+    var askTarget by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
+    androidx.compose.runtime.LaunchedEffect(id, initialPath) { if (initialPath.isNotBlank()) vm.navigateTo(initialPath) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(vm) {
+        vm.watchDirectory()
+        vm.refresh()
+        onPauseOrDispose { vm.stopWatching() }
+    }
+    androidx.compose.runtime.LaunchedEffect(pagerState.currentPage) { if (pagerState.currentPage == 0) vm.refreshStorageStats() }
     val filePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val fileName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (nameIndex >= 0) cursor.getString(nameIndex) else null
-            } else null
-        } ?: uri.lastPathSegment ?: "imported_file"
-        val inputStream = context.contentResolver.openInputStream(uri) ?: return@rememberLauncherForActivityResult
-        vm.importFile(inputStream, fileName)
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        vm.addImportFiles(context.contentResolver, uris)
     }
     var importMenuExpanded by remember { mutableStateOf(false) }
     val folderPicker = rememberLauncherForActivityResult(
@@ -126,14 +118,18 @@ fun WorkspaceDetailPage(id: String) {
     ) { uri ->
         if (uri != null) vm.importDirectory(context.contentResolver, uri)
     }
-    var exportTarget by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
-    val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("*/*"),
-    ) { uri ->
-        val entry = exportTarget.also { exportTarget = null } ?: return@rememberLauncherForActivityResult
-        if (uri == null) return@rememberLauncherForActivityResult
-        val outputStream = context.contentResolver.openOutputStream(uri) ?: return@rememberLauncherForActivityResult
-        vm.exportFile(entry, outputStream)
+    var pendingExport by rememberSaveable(id) { mutableStateOf<ArrayList<String>?>(null) }
+    fun completeExport(uri: android.net.Uri?, zip: Boolean) {
+        val request = pendingExport.also { pendingExport = null } ?: return
+        if (uri != null) {
+            vm.export(context.contentResolver, uri, WorkspaceStorageArea.valueOf(request.first()), request.drop(1), zip)
+        }
+    }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        completeExport(uri, zip = false)
+    }
+    val zipExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        completeExport(uri, zip = true)
     }
 
     BackHandler(enabled = pagerState.currentPage == 1 && state.path.isNotBlank()) {
@@ -150,13 +146,13 @@ fun WorkspaceDetailPage(id: String) {
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
-                navigationIcon = { BackButton() },
+                navigationIcon = { BackButton(onClick = { if (pagerState.currentPage == 1 && state.path.isNotBlank()) vm.goUp() else navController.popBackStack() }) },
                 actions = {
                     if (pagerState.currentPage == 1) {
                         Box {
                             IconButton(
                                 onClick = { importMenuExpanded = true },
-                                enabled = !state.importBusy,
+                                enabled = !state.importBusy && !state.operationBusy,
                             ) {
                                 Icon(HugeIcons.FileImport, contentDescription = "导入")
                             }
@@ -169,6 +165,7 @@ fun WorkspaceDetailPage(id: String) {
                                     leadingIcon = { Icon(HugeIcons.File02, contentDescription = null) },
                                     onClick = {
                                         importMenuExpanded = false
+                                        vm.beginFileImport()
                                         filePicker.launch(arrayOf("*/*"))
                                     },
                                 )
@@ -184,10 +181,10 @@ fun WorkspaceDetailPage(id: String) {
                         }
                     }
                     IconButton(onClick = { vm.refresh() }) {
-                        Icon(HugeIcons.Refresh01, contentDescription = null)
+                        Icon(HugeIcons.Refresh01, contentDescription = "刷新文件")
                     }
                     if (state.workspace?.shellStatus != WorkspaceShellStatus.DISABLED.name) {
-                        IconButton(onClick = { navController.navigate(Screen.WorkspaceTerminal(id)) }) {
+                        IconButton(onClick = { navController.navigate(Screen.WorkspaceTerminal(id, if (state.area == WorkspaceStorageArea.FILES) state.path else "")) }) {
                             Icon(HugeIcons.ComputerTerminal01, contentDescription = null)
                         }
                     }
@@ -199,7 +196,7 @@ fun WorkspaceDetailPage(id: String) {
             NavigationBar {
                 NavigationBarItem(
                     selected = pagerState.currentPage == 0,
-                    label = { Text(stringResource(R.string.workspace_detail_tab_basic)) },
+                    label = { Text("管理") },
                     icon = { Icon(HugeIcons.Settings03, contentDescription = null) },
                     onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
                 )
@@ -222,21 +219,14 @@ fun WorkspaceDetailPage(id: String) {
             when (page) {
                 0 -> WorkspaceBasicPage(
                     workspace = state.workspace,
-                    auditEvents = state.auditEvents,
-                    snapshots = state.snapshots,
                     storageStats = state.storageStats,
-                    snapshotBusy = state.snapshotBusy,
-                    snapshotLimitExceeded = state.snapshotLimitExceeded,
-                    onCreateSnapshot = vm::createSnapshot,
-                    onRestoreSnapshot = { restoreTarget = it },
-                    onDeleteSnapshot = { deleteSnapshotTarget = it },
                 )
 
-                1 -> WorkspaceFilesPage(
+                1 -> WorkspaceBrowser(
                     state = state,
-                    contentPadding = PaddingValues(),
-                    onSelectArea = vm::selectArea,
-                    onGoUp = vm::goUp,
+                    vm = vm,
+                    onAskAi = { askTarget = it },
+                    onImport = { importMenuExpanded = true },
                     onOpen = { entry ->
                         when {
                             entry.isDirectory -> vm.open(entry)
@@ -267,15 +257,26 @@ fun WorkspaceDetailPage(id: String) {
                                     }
                                     runCatching {
                                         context.startActivity(Intent.createChooser(intent, null))
-                                    }
+                                    }.onFailure { vm.reportError("没有可打开此文件的应用，请导出后查看") }
                                 }
                             }
                         }
                     },
-                    onDelete = { deleteTarget = it },
-                    onExport = { entry ->
-                        exportTarget = entry
-                        exportLauncher.launch(entry.name)
+                    onExport = { entries ->
+                        if (entries.isNotEmpty() && pendingExport == null) {
+                            val single = entries.singleOrNull()
+                            pendingExport = arrayListOf(state.area.name).apply { addAll(entries.map { it.path }) }
+                            try {
+                                if (single != null && !single.isDirectory) {
+                                    exportLauncher.launch(single.name)
+                                } else {
+                                    zipExportLauncher.launch(single?.let { "${it.name}.zip" } ?: "工作区文件.zip")
+                                }
+                            } catch (error: Exception) {
+                                pendingExport = null
+                                vm.reportError("无法打开保存窗口：${error.localizedMessage.orEmpty()}")
+                            }
+                        }
                     },
                     onShare = { entry ->
                         vm.exportToCacheFile(entry, context.cacheDir) { file ->
@@ -289,7 +290,8 @@ fun WorkspaceDetailPage(id: String) {
                                 putExtra(Intent.EXTRA_STREAM, uri)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
-                            context.startActivity(Intent.createChooser(intent, null))
+                            runCatching { context.startActivity(Intent.createChooser(intent, null)) }
+                                .onFailure { vm.reportError("分享失败：${it.message}") }
                         }
                     },
                 )
@@ -297,76 +299,20 @@ fun WorkspaceDetailPage(id: String) {
         }
     }
 
-    state.snapshotError?.let { message ->
-        AlertDialog(
-            onDismissRequest = vm::dismissSnapshotError,
-            title = { Text(stringResource(R.string.workspace_detail_snapshot_error)) },
-            text = { Text(message) },
-            confirmButton = {
-                TextButton(onClick = vm::dismissSnapshotError) {
-                    Text(stringResource(R.string.common_confirm))
-                }
-            },
+    state.fileImport?.let { draft ->
+        WorkspaceFileImportDialog(
+            draft = draft,
+            busy = state.importBusy,
+            importedCount = state.importCount,
+            importingName = state.importPath,
+            onAdd = { filePicker.launch(arrayOf("*/*")) },
+            onRemove = vm::removeImportFile,
+            onConfirm = { vm.importFiles(context.contentResolver) },
+            onDismiss = vm::dismissFileImport,
         )
     }
 
-    state.snapshotLimitExceeded?.let { limit ->
-        AlertDialog(
-            onDismissRequest = vm::dismissSnapshotLimit,
-            title = { Text(stringResource(R.string.workspace_detail_snapshot_limit_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        stringResource(
-                            R.string.workspace_detail_snapshot_limit_current,
-                            limit.currentCount,
-                            limit.maxCount,
-                            limit.currentBytes.fileSizeToString(),
-                            limit.maxBytes.fileSizeToString(),
-                        )
-                    )
-                    Text(stringResource(R.string.workspace_detail_snapshot_limit_instruction))
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = vm::dismissSnapshotLimit) {
-                    Text(stringResource(R.string.workspace_detail_snapshot_limit_open_list))
-                }
-            },
-        )
-    }
-
-    restoreTarget?.let { snapshot ->
-        RikkaConfirmDialog(
-            show = true,
-            title = stringResource(R.string.workspace_detail_snapshot_restore),
-            confirmText = stringResource(R.string.workspace_detail_snapshot_restore),
-            dismissText = stringResource(R.string.common_cancel),
-            onConfirm = {
-                vm.restoreSnapshot(snapshot.id)
-                restoreTarget = null
-            },
-            onDismiss = { restoreTarget = null },
-        ) {
-            Text(stringResource(R.string.workspace_detail_snapshot_restore_confirm))
-        }
-    }
-
-    deleteSnapshotTarget?.let { snapshot ->
-        RikkaConfirmDialog(
-            show = true,
-            title = stringResource(R.string.workspace_detail_snapshot_delete),
-            confirmText = stringResource(R.string.common_delete),
-            dismissText = stringResource(R.string.common_cancel),
-            onConfirm = {
-                vm.deleteSnapshot(snapshot.id)
-                deleteSnapshotTarget = null
-            },
-            onDismiss = { deleteSnapshotTarget = null },
-        ) {
-            Text(stringResource(R.string.workspace_detail_snapshot_delete_confirm))
-        }
-    }
+    askTarget?.let { entry -> WorkspaceAskAiDialog(id, conversationId, entry.path, onDismiss = { askTarget = null }) }
 
     previewImageUri?.let { uri ->
         ImagePreviewDialog(
@@ -395,14 +341,7 @@ fun WorkspaceDetailPage(id: String) {
 @Composable
 private fun WorkspaceBasicPage(
     workspace: WorkspaceEntity?,
-    auditEvents: List<WorkspaceAuditEvent>,
-    snapshots: List<WorkspaceSnapshotEntity>,
-    storageStats: WorkspaceStorageStats?,
-    snapshotBusy: Boolean,
-    snapshotLimitExceeded: WorkspaceSnapshotLimitUiState?,
-    onCreateSnapshot: () -> Unit,
-    onRestoreSnapshot: (WorkspaceSnapshotEntity) -> Unit,
-    onDeleteSnapshot: (WorkspaceSnapshotEntity) -> Unit,
+    storageStats: WorkspaceStorageUsage?,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -433,90 +372,11 @@ private fun WorkspaceBasicPage(
         item {
             WorkspaceStorageCard(storageStats)
         }
-
-        item {
-            WorkspaceSnapshotsCard(
-                snapshots = snapshots,
-                busy = snapshotBusy,
-                limitExceeded = snapshotLimitExceeded,
-                onCreate = onCreateSnapshot,
-                onRestore = onRestoreSnapshot,
-                onDelete = onDeleteSnapshot,
-            )
-        }
-
-        item {
-            WorkspaceAuditCard(auditEvents)
-        }
-
-
     }
 }
 
 @Composable
-private fun WorkspaceAuditCard(events: List<WorkspaceAuditEvent>) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CustomColors.cardColorsOnSurfaceContainer,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.workspace_detail_audit_title),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Text(
-                text = stringResource(R.string.workspace_detail_audit_app_side),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (events.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.workspace_detail_audit_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            } else {
-                events.take(20).forEach { event ->
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "${event.operation} · ${event.target}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val timestamp = Instant.ofEpochMilli(event.startedAt).toLocalDateTime()
-                        val status = buildString {
-                            append(event.result)
-                            append(" · ")
-                            append(event.actor)
-                            append(" · ")
-                            append(timestamp)
-                            event.exitCode?.let {
-                                append(" · exit=")
-                                append(it)
-                            }
-                            if (event.timedOut) append(" · timeout")
-                        }
-                        Text(
-                            text = status,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun WorkspaceStorageCard(stats: WorkspaceStorageStats?) {
+private fun WorkspaceStorageCard(stats: WorkspaceStorageUsage?) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CustomColors.cardColorsOnSurfaceContainer,
@@ -539,140 +399,16 @@ private fun WorkspaceStorageCard(stats: WorkspaceStorageStats?) {
                     stats.filesBytes.fileSizeToString(),
                 )
                 WorkspaceInfoRow(
-                    stringResource(R.string.workspace_detail_storage_linux),
-                    stats.linuxBytes.fileSizeToString(),
-                )
-                WorkspaceInfoRow(
-                    stringResource(R.string.workspace_detail_storage_snapshots),
-                    "${stats.snapshotsBytes.fileSizeToString()} · ${stats.snapshotCount}/${stats.maxSnapshotsPerWorkspace}",
+                    stringResource(R.string.workspace_detail_storage_runtime),
+                    stats.runtimeBytes.fileSizeToString(),
                 )
                 WorkspaceInfoRow(
                     stringResource(R.string.workspace_detail_storage_shell_timeout),
                     stringResource(
                         R.string.workspace_detail_storage_seconds,
-                        TimeUnit.MILLISECONDS.toSeconds(stats.shellMaxTimeoutMillis),
+                        TimeUnit.MILLISECONDS.toSeconds(me.rerere.workspace.WorkspaceManager.MAX_COMMAND_TIMEOUT_MS),
                     ),
                 )
-                Text(
-                    text = stringResource(
-                        R.string.workspace_detail_snapshot_soft_limit,
-                        stats.maxSnapshotsPerWorkspace,
-                        stats.maxSnapshotTotalBytes.fileSizeToString(),
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = stringResource(R.string.workspace_detail_snapshot_app_side),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun WorkspaceSnapshotsCard(
-    snapshots: List<WorkspaceSnapshotEntity>,
-    busy: Boolean,
-    limitExceeded: WorkspaceSnapshotLimitUiState?,
-    onCreate: () -> Unit,
-    onRestore: (WorkspaceSnapshotEntity) -> Unit,
-    onDelete: (WorkspaceSnapshotEntity) -> Unit,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CustomColors.cardColorsOnSurfaceContainer,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.workspace_detail_snapshots_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = onCreate, enabled = !busy) {
-                    Icon(
-                        HugeIcons.Add01,
-                        contentDescription = stringResource(R.string.workspace_detail_snapshot_create),
-                    )
-                }
-            }
-            Text(
-                text = stringResource(R.string.workspace_detail_snapshot_scope),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            limitExceeded?.let { limit ->
-                Text(
-                    text = stringResource(
-                        R.string.workspace_detail_snapshot_limit_current,
-                        limit.currentCount,
-                        limit.maxCount,
-                        limit.currentBytes.fileSizeToString(),
-                        limit.maxBytes.fileSizeToString(),
-                    ) + " " + stringResource(R.string.workspace_detail_snapshot_limit_instruction),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            if (snapshots.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.workspace_detail_snapshot_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            } else {
-                snapshots.forEach { snapshot ->
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val reason = if (snapshot.snapshotReason() == WorkspaceSnapshotReason.PRE_RESTORE) {
-                            stringResource(R.string.workspace_detail_snapshot_reason_pre_restore)
-                        } else {
-                            stringResource(R.string.workspace_detail_snapshot_reason_manual)
-                        }
-                        Text(
-                            text = "$reason · ${Instant.ofEpochMilli(snapshot.createdAt).toLocalDateTime()}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${snapshot.size.fileSizeToString()} · ${snapshot.manifestHash.take(12)}…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(
-                                onClick = { onRestore(snapshot) },
-                                enabled = !busy,
-                            ) {
-                                Icon(HugeIcons.ArrowTurnBackward, contentDescription = null)
-                                Text(
-                                    text = stringResource(R.string.workspace_detail_snapshot_restore),
-                                    modifier = Modifier.padding(start = 4.dp),
-                                )
-                            }
-                            TextButton(
-                                onClick = { onDelete(snapshot) },
-                                enabled = !busy,
-                            ) {
-                                Icon(HugeIcons.Delete01, contentDescription = null)
-                                Text(
-                                    text = stringResource(R.string.workspace_detail_snapshot_delete),
-                                    modifier = Modifier.padding(start = 4.dp),
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
     }
@@ -850,266 +586,6 @@ private fun InstallRootfsDialog(
             }
         },
     )
-}
-
-@Composable
-private fun WorkspaceFilesPage(
-    state: WorkspaceDetailState,
-    contentPadding: PaddingValues,
-    onSelectArea: (WorkspaceStorageArea) -> Unit,
-    onGoUp: () -> Unit,
-    onOpen: (WorkspaceFileEntry) -> Unit,
-    onDelete: (WorkspaceFileEntry) -> Unit,
-    onExport: (WorkspaceFileEntry) -> Unit,
-    onShare: (WorkspaceFileEntry) -> Unit,
-) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = contentPadding + PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            WorkspaceAreaSelector(
-                selected = state.area,
-                onSelected = onSelectArea,
-            )
-        }
-
-        item {
-            WorkspacePathBar(
-                path = state.path,
-                canGoUp = state.path.isNotBlank(),
-                onGoUp = onGoUp,
-            )
-        }
-
-        if (state.importBusy) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("正在导入文件夹…", style = MaterialTheme.typography.bodySmall)
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-            }
-        }
-
-        state.error?.let { error ->
-            item {
-                ErrorCard(error)
-            }
-        }
-
-        if (!state.loading && !state.importBusy && state.entries.isEmpty() && state.error == null) {
-            item {
-                EmptyDirectoryState()
-            }
-        }
-
-        items(state.entries, key = { "${state.area.name}:${it.path}" }) { entry ->
-            WorkspaceFileCard(
-                entry = entry,
-                onOpen = { onOpen(entry) },
-                onDelete = { onDelete(entry) },
-                onExport = { onExport(entry) },
-                onShare = { onShare(entry) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun WorkspaceAreaSelector(
-    selected: WorkspaceStorageArea,
-    onSelected: (WorkspaceStorageArea) -> Unit,
-) {
-    val areas = listOf(
-        WorkspaceStorageArea.FILES to stringResource(R.string.workspace_detail_area_files),
-        WorkspaceStorageArea.LINUX to "个人目录",
-    )
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        areas.forEachIndexed { index, (area, label) ->
-            SegmentedButton(
-                selected = selected == area,
-                onClick = { onSelected(area) },
-                shape = SegmentedButtonDefaults.itemShape(index, areas.size),
-            ) {
-                Text(label)
-            }
-        }
-    }
-}
-
-@Composable
-private fun WorkspacePathBar(
-    path: String,
-    canGoUp: Boolean,
-    onGoUp: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        IconButton(
-            enabled = canGoUp,
-            onClick = onGoUp,
-        ) {
-            Icon(HugeIcons.ArrowTurnBackward, contentDescription = null)
-        }
-        Text(
-            text = path.ifBlank { "/" },
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun WorkspaceFileCard(
-    entry: WorkspaceFileEntry,
-    onOpen: () -> Unit,
-    onDelete: () -> Unit,
-    onExport: () -> Unit,
-    onShare: () -> Unit,
-) {
-    var menuExpanded by remember { mutableStateOf(false) }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen),
-        colors = CustomColors.cardColorsOnSurfaceContainer,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = if (entry.isDirectory) HugeIcons.Folder01 else HugeIcons.File02,
-                contentDescription = null,
-                modifier = Modifier.size(22.dp),
-                tint = if (entry.isDirectory) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = entry.name,
-                    style = MaterialTheme.typography.titleSmallEmphasized,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (entry.isDirectory) entry.path else "${entry.path} · ${entry.sizeBytes.fileSizeToString()}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Box {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(HugeIcons.MoreVertical, contentDescription = null)
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                ) {
-                    if (!entry.isDirectory) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.common_export)) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = HugeIcons.FileImport,
-                                    contentDescription = null,
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onExport()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.common_share)) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = HugeIcons.Share08,
-                                    contentDescription = null,
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onShare()
-                            },
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = HugeIcons.Delete01,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onDelete()
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptyDirectoryState() {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 48.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(
-            imageVector = HugeIcons.Folder01,
-            contentDescription = null,
-            modifier = Modifier.size(48.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = stringResource(R.string.workspace_detail_empty_directory),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun ErrorCard(message: String) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CustomColors.cardColorsOnSurfaceContainer,
-    ) {
-        Text(
-            text = message,
-            modifier = Modifier.padding(16.dp),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.error,
-        )
-    }
 }
 
 @Composable

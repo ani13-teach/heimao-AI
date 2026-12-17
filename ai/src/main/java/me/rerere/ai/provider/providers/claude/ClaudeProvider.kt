@@ -28,6 +28,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import me.rerere.ai.core.invocationParameters
+import me.rerere.ai.core.invocationDescription
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
@@ -53,6 +55,7 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
 import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.provider.stream.asStreamFailure
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
@@ -71,6 +74,7 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.httpResponseFailure
 import me.rerere.ai.util.json
+import me.rerere.ai.provider.enforceToolCallPolicy
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.stringSafe
@@ -412,7 +416,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 Log.d(TAG, "onEvent: type=$type, data=$data")
                 cacheCall?.wireEvent(data, type, id)
                 try {
-                    val result = decoder.accept(SseEvent(id = id, event = type, data = data))
+                    val result = decoder.decode(SseEvent(id = id, event = type, data = data))
                     sendChunks(result.chunks)
                     if (result.completed) {
                         cacheCall?.finish(CacheRequestOutcome.SUCCESS)
@@ -445,7 +449,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 } finally {
                     // 错误体不是 JSON（例如网关的 HTML 错误页）时也得报错，
                     // 拿 null 关流会变成空回复，上层看不到任何异常。
-                    val failure = exception ?: httpResponseFailure(response, bodyRaw)
+                    val failure = (exception ?: httpResponseFailure(response, bodyRaw)).asStreamFailure()
                     cacheCall?.finish(CacheRequestOutcome.FAILED, failure)
                     close(failure)
                 }
@@ -607,7 +611,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             if (toolDefinitions.isNotEmpty()) {
                 put("tools", JsonArray(toolDefinitions))
             }
-        }.mergeCustomBody(params.customBody)
+        }.mergeCustomBody(params.customBody).enforceToolCallPolicy(params, PromptCacheApi.CLAUDE)
 
         if (!providerSetting.promptCaching) return request.observePromptCacheRequest(params, PromptCacheApi.CLAUDE, logicalPrompt = prompt)
         // Custom body values can replace the arrays used by the logical layout. Applying
@@ -668,10 +672,11 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             params.model.abilities.contains(ModelAbility.TOOL) && params.tools.isNotEmpty()
         if (useFunctionTools) {
             params.tools.forEach { tool ->
+                val parameterSchema = tool.invocationParameters()
                 add(buildJsonObject {
                     put("name", tool.name)
-                    put("description", tool.description)
-                    put("input_schema", json.encodeToJsonElement(tool.parameters()))
+                    put("description", tool.invocationDescription())
+                    put("input_schema", json.encodeToJsonElement(parameterSchema))
                 })
             }
         }

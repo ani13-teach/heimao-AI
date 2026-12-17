@@ -1,5 +1,13 @@
 package me.rerere.rikkahub.ui.pages.chatlog
 
+import android.content.ClipData
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import me.rerere.rikkahub.data.log.ToolCallInput
+import me.rerere.rikkahub.data.log.ToolFailureStage
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -316,7 +324,7 @@ private fun RequestUsageBody(entry: ChatLogEntry.RequestUsage) {
         DetailRow(stringResource(R.string.chat_log_completion_tokens), entry.completionTokens.formatNumber())
         val missingCache = entry.cacheUsageReported == false
         DetailRow(stringResource(R.string.chat_log_cache_read), if (missingCache || entry.cacheReadReported == false) "未报告" else entry.cacheReadTokens.formatNumber())
-        DetailRow(stringResource(R.string.chat_log_cache_write), if (missingCache) "未报告" else entry.cacheWriteTokens.formatNumber())
+        DetailRow(stringResource(R.string.chat_log_cache_write), if (entry.cacheWriteReported == true || entry.cacheWriteTokens > 0) entry.cacheWriteTokens.formatNumber() else "未报告")
         DetailRow(stringResource(R.string.chat_log_total_tokens), entry.totalTokens.formatNumber())
         DetailRow(stringResource(R.string.chat_log_cache_hit_rate), entry.cacheHitRate.toPercentText())
     }
@@ -339,9 +347,6 @@ private fun RequestUsageBody(entry: ChatLogEntry.RequestUsage) {
                 }
             }
             DetailRow("请求缓存断点", boundaries)
-        }
-        if (diagnostic.api == PromptCacheApi.CHAT_COMPLETIONS || diagnostic.api == PromptCacheApi.RESPONSES) {
-            DetailRow("会话缓存键", if (diagnostic.cacheKeySent) "已发送" else "未发送")
         }
     }
 }
@@ -370,7 +375,11 @@ private fun CacheSummaryCard(summary: CacheLogSummary, modifier: Modifier = Modi
             DetailRow("有缓存读取", "${summary.hitSteps}/${summary.cacheReports}")
             DetailRow("已报缓存请求的输入", summary.inputTokens.toString())
             DetailRow("缓存读取", summary.cacheReadTokens.toString())
-            DetailRow("缓存写入", summary.cacheWriteTokens.toString())
+            DetailRow("缓存写入", if (summary.cacheWriteReports > 0) summary.cacheWriteTokens.toString() else "未报告")
+            DetailRow("缓存读取为零", summary.zeroReadSteps.toString())
+            DetailRow("缓存读取未报告", summary.unreportedReadSteps.toString())
+            DetailRow("输入用量回落请求", summary.inputDecreaseRequests.toString())
+            DetailRow("工具名缺失 / 缺必填参数", "${summary.missingToolNames} / ${summary.missingRequiredArguments}")
             DetailRow("缓存命中率", summary.cacheHitRate.toPercentText())
         }
     }
@@ -386,6 +395,7 @@ private fun ToolFailureBody(entry: ChatLogEntry.ToolFailure) {
     if (entry.upstreamCode != null) {
         DetailRow(stringResource(R.string.chat_log_upstream_code), entry.upstreamCode)
     }
+    entry.input?.let { ToolCallInputBody(it) }
 }
 
 @Composable
@@ -396,6 +406,54 @@ private fun MemoryFailureBody(entry: ChatLogEntry.MemoryFailure) {
     DetailRow(stringResource(R.string.chat_log_error_type), entry.errorType)
     if (entry.errorMessage.isNotBlank()) {
         DetailRow(stringResource(R.string.chat_log_reason), entry.errorMessage)
+    }
+    entry.input?.let { ToolCallInputBody(it) }
+}
+
+@Composable
+internal fun ToolCallInputBody(input: ToolCallInput) {
+    var expanded by remember(input) { mutableStateOf(false) }
+    DetailRow("失败阶段", when (input.stage) {
+        ToolFailureStage.VALIDATION -> "参数校验"
+        ToolFailureStage.PARSING -> "参数解析"
+        ToolFailureStage.EXECUTION -> "工具执行"
+        ToolFailureStage.MCP_CONNECTION -> "MCP 连接"
+        ToolFailureStage.MCP_RESULT -> "MCP 工具报错"
+    })
+    input.callId?.let { DetailRow("调用编号", it) }
+    TextButton(onClick = { expanded = !expanded }) {
+        Text(if (expanded) "收起调用参数" else "展开调用参数")
+    }
+    if (expanded) {
+        input.modelToolName?.let { DetailRow("模型工具名称", it) }
+        input.conversationId?.let { DetailRow("对话编号", it) }
+        input.assistantId?.let { DetailRow("助手编号", it) }
+        input.modelId?.let { DetailRow("模型", it) }
+        input.providerId?.let { DetailRow("渠道编号", it) }
+        input.serverId?.let { DetailRow("MCP 服务编号", it) }
+        ToolInputText("模型原始输入", input.rawInput)
+        if (input.executedInput != null) ToolInputText("处理后参数", input.executedInput)
+        else Text("未取得处理后参数", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun ToolInputText(label: String, value: String) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+        TextButton(onClick = {
+            scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(label, value))) }
+        }) { Text("复制$label") }
+    }
+    SelectionContainer {
+        Text(
+            text = value.ifEmpty { "（空字符串）" },
+            modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = JetbrainsMono,
+        )
     }
 }
 
@@ -424,9 +482,9 @@ internal fun DetailRow(label: String, value: String) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(modifier = Modifier.weight(1f))
         Text(
             text = value,
+            modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             textAlign = TextAlign.End,
         )
