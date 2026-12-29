@@ -16,6 +16,7 @@ class ConversationSummaryTest {
         val parsed = parseConversationNumberSelection("1, 3，5-7, 3").getOrThrow()
 
         assertEquals(setOf(1L, 3L, 5L, 6L, 7L), parsed)
+        assertEquals(setOf(1L, 3L, 8L, 9L, 10L), parseConversationNumberSelection("1,3,8–10").getOrThrow())
     }
 
     @Test
@@ -25,6 +26,7 @@ class ConversationSummaryTest {
 
         assertEquals(setOf(1L, 5L, 6L), parsed.numbers)
         assertEquals(setOf(id), parsed.ids)
+        assertEquals(parsed, parseConversationSelection("1,5–6,$id").getOrThrow())
     }
 
     @Test

@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.workspace.python
 
+import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -22,7 +23,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 
 class AndroidWorkspacePythonExecutor(context: Context) : WorkspacePythonExecutor {
-    private val application = context.applicationContext
+    private val application = context.applicationContext as Application
 
     override fun execute(
         context: WorkspaceShellContext,
@@ -132,7 +133,7 @@ class AndroidWorkspacePythonExecutor(context: Context) : WorkspacePythonExecutor
         timedOut = true, terminationPending = !session.terminate(), outputComplete = false, fileListTruncated = true,
     )
 
-    private class Session(private val context: Context, private val directory: File) : ServiceConnection {
+    private class Session(private val context: Application, private val directory: File) : ServiceConnection {
         val connected = CountDownLatch(1)
         val finished = CountDownLatch(1)
         private val died = CountDownLatch(1)

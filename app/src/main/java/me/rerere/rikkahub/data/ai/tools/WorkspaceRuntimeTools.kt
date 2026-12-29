@@ -56,6 +56,8 @@ internal fun workspaceCapabilities(): JsonObject = buildJsonObject {
     put("files", buildJsonObject {
         put("listTool", "workspace_list_files")
         put("readTool", "workspace_read_file")
+        put("videoReadTool", "read_video")
+        put("videoPolicy", "Local MP4 overview and presentation-timestamp frames through codemode; no skill, Python or audio analysis. Visual operations require image input. Workspace input limit 512 MiB; frame dimensions up to 4K.")
         put("csvPreviewTool", "workspace_preview_csv")
         put("jsonPreviewTool", "workspace_preview_json")
         put("moveTool", "workspace_move_files")

@@ -22,6 +22,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.dokar.sonner.ToastType
@@ -46,6 +47,7 @@ fun ImportExportTab(vm: BackupVM) {
     val toaster = LocalToaster.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val resources = LocalResources.current
     var isExporting by remember { mutableStateOf(false) }
     var isRestoring by remember { mutableStateOf(false) }
     var importType by remember { mutableStateOf("local") }
@@ -66,12 +68,12 @@ fun ImportExportTab(vm: BackupVM) {
                         }
                     } ?: error("Unable to open selected export destination")
                 }
-                toaster.show(context.getString(R.string.backup_page_backup_success), type = ToastType.Success)
+                toaster.show(resources.getString(R.string.backup_page_backup_success), type = ToastType.Success)
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 error.printStackTrace()
                 toaster.show(
-                    context.getString(R.string.backup_page_backup_failed, error.message ?: ""),
+                    resources.getString(R.string.backup_page_backup_failed, error.message ?: ""),
                     type = ToastType.Error,
                 )
             } finally {
@@ -105,12 +107,12 @@ fun ImportExportTab(vm: BackupVM) {
                 vm.restoreWarnings.value.takeIf { it.isNotEmpty() }?.let { warnings ->
                     toaster.show(warnings.joinToString("; "), type = ToastType.Warning)
                 }
-                toaster.show(context.getString(R.string.backup_page_restore_success), type = ToastType.Success)
+                toaster.show(resources.getString(R.string.backup_page_restore_success), type = ToastType.Success)
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 error.printStackTrace()
                 toaster.show(
-                    context.getString(R.string.backup_page_restore_failed, error.message ?: ""),
+                    resources.getString(R.string.backup_page_restore_failed, error.message ?: ""),
                     type = ToastType.Error,
                 )
             } finally {
@@ -161,13 +163,13 @@ fun ImportExportTab(vm: BackupVM) {
                             vm.restoreFromCherryStudio(tempFile)
                         }
                         toaster.show(
-                            context.getString(R.string.backup_page_restore_success),
+                            resources.getString(R.string.backup_page_restore_success),
                             type = ToastType.Success,
                         )
                     } catch (error: Throwable) {
                         error.printStackTrace()
                         toaster.show(
-                            context.getString(R.string.backup_page_restore_failed, error.message ?: ""),
+                            resources.getString(R.string.backup_page_restore_failed, error.message ?: ""),
                             type = ToastType.Error,
                         )
                     } finally {

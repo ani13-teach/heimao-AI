@@ -125,7 +125,10 @@ internal fun classifyMcpKeyFailure(error: Throwable, now: Long): McpKeyFailure? 
     return classifyMcpKeyFailureText(text, now, status, http?.retryAfter)
 }
 
-internal fun classifyMcpKeyFailure(result: CallToolResult, now: Long): McpKeyFailure? {
+internal fun classifyMcpKeyFailure(result: CallToolResult, now: Long, toolName: String = ""): McpKeyFailure? {
+    tavilyToolError(result, toolName)?.let {
+        return classifyMcpKeyFailureText(it.reason, now, it.status)
+    }
     if (result.isError != true) return null
     val texts = result.content.filterIsInstance<TextContent>().joinToString("\n") { it.text }
     val structured = result.structuredContent

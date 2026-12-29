@@ -7,13 +7,6 @@ import kotlinx.serialization.Transient
 import kotlin.uuid.Uuid
 
 @Serializable
-data class BalanceOption(
-    val enabled: Boolean = false, // 是否开启余额获取功能
-    val apiPath: String = "/credits", // 余额获取API路径
-    val resultPath: String = "data.total_usage", // 余额获取JSON路径
-)
-
-@Serializable
 enum class ClaudePromptCacheTtl(val apiValue: String?) {
     @SerialName("5m")
     FIVE_MINUTES(null),
@@ -26,9 +19,11 @@ enum class ClaudePromptCacheTtl(val apiValue: String?) {
 sealed class ProviderSetting {
     abstract val id: Uuid
     abstract val enabled: Boolean
+    abstract val archived: Boolean
+
+    val isAvailable: Boolean get() = enabled && !archived
     abstract val name: String
     abstract val models: List<Model>
-    abstract val balanceOption: BalanceOption
 
     abstract val builtIn: Boolean
     abstract val description: @Composable() () -> Unit
@@ -43,10 +38,10 @@ sealed class ProviderSetting {
         enabled: Boolean = this.enabled,
         name: String = this.name,
         models: List<Model> = this.models,
-        balanceOption: BalanceOption = this.balanceOption,
         builtIn: Boolean = this.builtIn,
         description: @Composable (() -> Unit) = this.description,
         shortDescription: @Composable (() -> Unit) = this.shortDescription,
+        archived: Boolean = this.archived,
     ): ProviderSetting
 
     @Serializable
@@ -56,7 +51,6 @@ sealed class ProviderSetting {
         override var enabled: Boolean = true,
         override var name: String = "OpenAI",
         override var models: List<Model> = emptyList(),
-        override val balanceOption: BalanceOption = BalanceOption(),
         @Transient override val builtIn: Boolean = false,
         @Transient override val description: @Composable (() -> Unit) = {},
         @Transient override val shortDescription: @Composable (() -> Unit) = {},
@@ -65,6 +59,7 @@ sealed class ProviderSetting {
         var chatCompletionsPath: String = "/chat/completions",
         var useResponseApi: Boolean = false,
         var includeHistoryReasoning: Boolean = true,
+        override val archived: Boolean = false,
     ) : ProviderSetting() {
         override fun addModel(model: Model): ProviderSetting {
             return copy(models = models + model)
@@ -93,19 +88,19 @@ sealed class ProviderSetting {
             enabled: Boolean,
             name: String,
             models: List<Model>,
-            balanceOption: BalanceOption,
             builtIn: Boolean,
             description: @Composable (() -> Unit),
             shortDescription: @Composable (() -> Unit),
+            archived: Boolean,
         ): ProviderSetting {
             return this.copy(
                 id = id,
                 enabled = enabled,
+                archived = archived,
                 name = name,
                 models = models,
                 builtIn = builtIn,
                 description = description,
-                balanceOption = balanceOption,
                 shortDescription = shortDescription
             )
         }
@@ -118,7 +113,6 @@ sealed class ProviderSetting {
         override var enabled: Boolean = true,
         override var name: String = "Google",
         override var models: List<Model> = emptyList(),
-        override val balanceOption: BalanceOption = BalanceOption(),
         @Transient override val builtIn: Boolean = false,
         @Transient override val description: @Composable (() -> Unit) = {},
         @Transient override val shortDescription: @Composable (() -> Unit) = {},
@@ -130,6 +124,7 @@ sealed class ProviderSetting {
         var serviceAccountEmail: String = "", // only for vertex AI service account
         var location: String = "us-central1", // only for vertex AI service account
         var projectId: String = "", // only for vertex AI service account
+        override val archived: Boolean = false,
     ) : ProviderSetting() {
         override fun addModel(model: Model): ProviderSetting {
             return copy(models = models + model)
@@ -158,20 +153,20 @@ sealed class ProviderSetting {
             enabled: Boolean,
             name: String,
             models: List<Model>,
-            balanceOption: BalanceOption,
             builtIn: Boolean,
             description: @Composable (() -> Unit),
             shortDescription: @Composable (() -> Unit),
+            archived: Boolean,
         ): ProviderSetting {
             return this.copy(
                 id = id,
                 enabled = enabled,
+                archived = archived,
                 name = name,
                 models = models,
                 builtIn = builtIn,
                 description = description,
-                shortDescription = shortDescription,
-                balanceOption = balanceOption
+                shortDescription = shortDescription
             )
         }
     }
@@ -183,7 +178,6 @@ sealed class ProviderSetting {
         override var enabled: Boolean = true,
         override var name: String = "Claude",
         override var models: List<Model> = emptyList(),
-        override val balanceOption: BalanceOption = BalanceOption(),
         @Transient override val builtIn: Boolean = false,
         @Transient override val description: @Composable (() -> Unit) = {},
         @Transient override val shortDescription: @Composable (() -> Unit) = {},
@@ -191,6 +185,7 @@ sealed class ProviderSetting {
         var baseUrl: String = "https://api.anthropic.com/v1",
         var promptCaching: Boolean = true,
         var promptCacheTtl: ClaudePromptCacheTtl = ClaudePromptCacheTtl.FIVE_MINUTES,
+        override val archived: Boolean = false,
     ) : ProviderSetting() {
         override fun addModel(model: Model): ProviderSetting {
             return copy(models = models + model)
@@ -219,17 +214,17 @@ sealed class ProviderSetting {
             enabled: Boolean,
             name: String,
             models: List<Model>,
-            balanceOption: BalanceOption,
             builtIn: Boolean,
             description: @Composable (() -> Unit),
             shortDescription: @Composable (() -> Unit),
+            archived: Boolean,
         ): ProviderSetting {
             return this.copy(
                 id = id,
                 enabled = enabled,
+                archived = archived,
                 name = name,
                 models = models,
-                balanceOption = balanceOption,
                 builtIn = builtIn,
                 description = description,
                 shortDescription = shortDescription,

@@ -882,17 +882,15 @@ internal fun AnnotatedString.Builder.appendHtmlInlineElement(
 
         "u" -> appendElementChildren(SpanStyle(textDecoration = TextDecoration.Underline))
 
-        "code" -> withStyle(
-            SpanStyle(
+        "code" -> appendInlineCode(
+            code = element.text(),
+            style = SpanStyle(
                 fontFamily = JetbrainsMono,
                 fontSize = 0.9.em,
                 color = colorScheme.primary,
-            ).merge(cssStyle ?: SpanStyle())
-        ) {
-            append(' ')
-            append(element.text())
-            append(' ')
-        }
+            ).merge(cssStyle ?: SpanStyle()),
+            linkEnabled = element.parents().none { it.tagName() == "a" || it.tagName() == "pre" },
+        )
 
         "a" -> {
             val href = element.attr("href")

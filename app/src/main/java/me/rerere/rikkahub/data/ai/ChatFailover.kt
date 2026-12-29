@@ -26,7 +26,7 @@ internal fun chatRouteCompatible(primary: Model, candidate: Model, providers: Li
         is ProviderSetting.Google -> next is ProviderSetting.Google
     }
     val primaryOwner = primary.findProvider(providers, checkOverwrite = false) ?: return false
-    return owner.enabled && next.enabled && owner.id != primaryOwner.id && sameApi && candidate.type == ModelType.CHAT &&
+    return owner.isAvailable && next.enabled && owner.id != primaryOwner.id && sameApi && candidate.type == ModelType.CHAT &&
         primary.modelId == candidate.modelId && primary.abilities.toSet() == candidate.abilities.toSet() &&
         primary.inputModalities.toSet() == candidate.inputModalities.toSet() &&
         primary.outputModalities.toSet() == candidate.outputModalities.toSet() &&
@@ -35,9 +35,9 @@ internal fun chatRouteCompatible(primary: Model, candidate: Model, providers: Li
 
 internal fun Settings.chatRouteCandidates(primary: Model): List<Model> {
     if (!chatFailoverEnabled || chatFallbackModelIds[primary.id].isNullOrEmpty()) return listOf(primary)
-    val primaryEnabled = primary.findProvider(providers, checkOverwrite = false)?.enabled == true &&
+    val primaryEnabled = primary.findProvider(providers, checkOverwrite = false)?.isAvailable == true &&
         primary.findProvider(providers)?.enabled == true
-    val available = providers.filter { it.enabled }.flatMap { it.models }.associateBy { it.id }
+    val available = providers.filter { it.isAvailable }.flatMap { it.models }.associateBy { it.id }
     return listOfNotNull(primary.takeIf { primaryEnabled }) + chatFallbackModelIds[primary.id].orEmpty().asSequence()
         .distinct().filter { it != primary.id }.mapNotNull { available[it] }
         .filter { chatRouteCompatible(primary, it, providers) }.take(MAX_MODEL_FALLBACKS).toList()

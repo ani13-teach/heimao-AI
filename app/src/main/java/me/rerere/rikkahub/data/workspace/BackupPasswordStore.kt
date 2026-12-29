@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.workspace
 
 import android.content.Context
+import androidx.core.content.edit
 import android.util.Base64
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -42,7 +43,7 @@ class BackupPasswordStore(context: Context) {
         }.getOrElse {
             // A lost Keystore key (for example after an OS-level app-data restore) must not leave
             // an unusable ciphertext that is retried forever. The user will be prompted again.
-            preferences.edit().remove(slot.preferenceKey).apply()
+            preferences.edit { remove(slot.preferenceKey) }
             null
         }
     }

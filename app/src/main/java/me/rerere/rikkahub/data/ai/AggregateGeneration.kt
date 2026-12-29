@@ -17,6 +17,7 @@ import me.rerere.rikkahub.data.datastore.AggregateModel
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.isProviderArchived
 import me.rerere.rikkahub.data.model.Conversation
 import kotlin.uuid.Uuid
 
@@ -41,6 +42,7 @@ internal fun aggregateCandidates(
         val reason = when {
             model == null -> "模型已失效"
             model.type != ModelType.CHAT -> "不是聊天模型"
+            model.isProviderArchived(settings.providers) -> "供应商已归档"
             owner?.enabled != true || model.findProvider(settings.providers)?.enabled != true -> "供应商已禁用"
             needsImages && Modality.IMAGE !in model.inputModalities -> "不支持图片"
             needsTools && ModelAbility.TOOL !in model.abilities -> "不支持工具"

@@ -29,19 +29,16 @@
   <string name="assistant_page_background_opacity_desc">调整聊天背景图显示透明度</string>
   <string name="assistant_page_background_opacity_value">透明度：%1$d%%</string>
   <string name="assistant_page_background_set">已设置背景图片</string>
-  <string name="assistant_page_balanced">平衡</string>
   <string name="assistant_page_body_key">Body Key</string>
   <string name="assistant_page_body_value">Body 值 (JSON)</string>
   <string name="assistant_page_cancel">取消</string>
   <string name="assistant_page_change_background">更换背景图片</string>
-  <string name="assistant_page_chaotic">混乱 (危险)</string>
   <string name="assistant_page_chat_background">聊天背景</string>
   <string name="assistant_page_chat_background_desc">设置助手聊天页面的背景图片</string>
   <string name="assistant_page_chat_model">聊天模型</string>
   <string name="assistant_page_chat_model_desc">设置助手的默认聊天模型，如果不设置，则使用全局默认聊天模型</string>
   <string name="assistant_page_clone">复制</string>
   <string name="assistant_page_confirm">确定</string>
-  <string name="assistant_page_creative">创造</string>
   <string name="assistant_page_current_assistant">当前助手</string>
   <string name="assistant_page_custom_bodies">自定义 Body</string>
   <string name="assistant_page_custom_headers">自定义 Headers</string>
@@ -68,7 +65,9 @@
   <string name="assistant_page_manage_memory_title">管理记忆</string>
   <string name="assistant_page_max_tokens">最大Token数</string>
   <string name="assistant_page_max_tokens_desc">最大生成Token数量。留空表示无限制。</string>
-  <string name="assistant_page_max_tokens_limit">限制：%d 个Token</string>
+  <plurals name="assistant_page_max_tokens_limit">
+    <item quantity="other">限制：%d 个Token</item>
+  </plurals>
   <string name="assistant_page_max_tokens_no_limit">无限制</string>
   <string name="assistant_page_max_tokens_no_token_limit">无Token限制</string>
   <string name="assistant_page_memory">记忆</string>
@@ -95,9 +94,6 @@
   <string name="assistant_page_search_placeholder">搜索助手</string>
   <string name="assistant_page_select_background">选择背景图片</string>
   <string name="assistant_page_select_from_gallery">从相册选择</string>
-  <string name="assistant_page_stream_output">流式输出</string>
-  <string name="assistant_page_stream_output_desc">是否启用消息的流式输出</string>
-  <string name="assistant_page_strict">严谨</string>
   <string name="assistant_page_system_prompt">系统提示词</string>
   <string name="assistant_page_tab_basic">基础设定</string>
   <string name="assistant_page_tab_extensions">扩展管理</string>
@@ -123,7 +119,6 @@
   <string name="assistant_page_time_reminder_desc">在间隔较大的消息前自动插入时间提醒，帮助 AI 理解对话间隔</string>
   <string name="assistant_page_title">助手设置</string>
   <string name="assistant_page_top_p">Top P</string>
-  <string name="assistant_page_top_p_value">Top P: %s</string>
   <string name="assistant_page_top_p_warning">请不要修改此值, 除非你知道自己在做什么</string>
   <string name="assistant_page_use_assistant_avatar">使用助手头像</string>
   <string name="assistant_page_use_assistant_avatar_desc">在聊天中使用助手头像和名字而不是模型头像和名字</string>
@@ -138,7 +133,7 @@
   <string name="avatar_url_dialog_title">输入图片链接</string>
   <string name="avatar_url_hint">请输入图片链接</string>
   <string name="back">返回</string>
-  <string name="backup_page_backing_up">备份中...</string>
+  <string name="backup_page_backing_up">备份中…</string>
   <string name="backup_page_backup_items">备份项目</string>
   <string name="backup_page_backup_now">立即备份</string>
   <string name="backup_page_backup_success">备份成功</string>
@@ -150,7 +145,7 @@
   <string name="backup_page_delete_failed">删除失败: %s</string>
   <string name="backup_page_delete_success">删除成功</string>
   <string name="backup_page_export_desc">导出APP数据为文件</string>
-  <string name="backup_page_exporting">正在导出...</string>
+  <string name="backup_page_exporting">正在导出…</string>
   <string name="backup_page_files">文件</string>
   <string name="backup_page_import_chatbox_desc">导入 ChatBox 提供商配置和完整聊天记录</string>
   <string name="backup_page_import_cherry_studio_desc">导入Cherry Studio提供商配置</string>
@@ -159,7 +154,7 @@
   <string name="backup_page_import_from_chatbox">从ChatBox导入</string>
   <string name="backup_page_import_from_cherry_studio">从Cherry Studio导入</string>
   <string name="backup_page_import_from_other_app">从其他APP导入</string>
-  <string name="backup_page_importing">正在恢复...</string>
+  <string name="backup_page_importing">正在恢复…</string>
   <string name="backup_page_loading_failed">加载备份文件失败: %s</string>
   <string name="backup_page_local_backup_export">导出为文件</string>
   <string name="backup_page_local_backup_import">备份文件导入</string>
@@ -167,7 +162,9 @@
   <string name="backup_page_encryption_password">备份口令</string>
   <string name="backup_page_encryption_password_title">需要口令</string>
   <string name="backup_page_encryption_password_desc">这个备份是旧版本加密生成的。请输入当时设置的口令。新版已经不再加密备份。</string>
-  <string name="backup_page_encryption_password_min_length">至少 %1$d 个字符</string>
+  <plurals name="backup_page_encryption_password_min_length">
+    <item quantity="other">至少 %1$d 个字符</item>
+  </plurals>
   <string name="backup_page_remember_encryption_password">为此传输方式安全记住口令</string>
   <string name="backup_page_password_show">显示</string>
   <string name="backup_page_password_hide">隐藏</string>
@@ -179,19 +176,21 @@
   <string name="backup_page_reminder_dismiss">忽略</string>
   <string name="backup_page_reminder_enable">启用备份提醒</string>
   <string name="backup_page_reminder_interval">提醒间隔</string>
-  <string name="backup_page_reminder_interval_days">%1$d天</string>
-  <string name="backup_page_reminder_last_days">上次备份于 %1$d 天前</string>
+  <plurals name="backup_page_reminder_interval_days">
+    <item quantity="other">%1$d天</item>
+  </plurals>
+  <plurals name="backup_page_reminder_last_days">
+    <item quantity="other">上次备份于 %1$d 天前</item>
+  </plurals>
   <string name="backup_page_reminder_last_time">上次备份：%1$s</string>
   <string name="backup_page_reminder_never_backed_up">从未备份</string>
   <string name="backup_page_reminder_no_record">未记录备份时间</string>
   <string name="backup_page_reminder_title">备份提醒</string>
-  <string name="backup_page_restart_app">重启应用</string>
-  <string name="backup_page_restart_desc">应用需要重启以使设置生效。</string>
   <string name="backup_page_restore">恢复</string>
   <string name="backup_page_restore_failed">恢复失败: %s</string>
   <string name="backup_page_restore_now">恢复</string>
   <string name="backup_page_restore_success">恢复成功</string>
-  <string name="backup_page_restoring">恢复中...</string>
+  <string name="backup_page_restoring">恢复中…</string>
   <string name="backup_page_s3_access_key_id">访问密钥 ID</string>
   <string name="backup_page_s3_backup">S3备份</string>
   <string name="backup_page_s3_backup_files">S3备份文件</string>
@@ -208,13 +207,13 @@
   <string name="backup_page_webdav_backup">WebDAV备份</string>
   <string name="backup_page_webdav_backup_files">WebDav备份文件列表</string>
   <string name="backup_page_webdav_server_address">WebDAV 服务器地址</string>
-  <string name="built_in_search_description">是否启用模型内置的搜索功能</string>
-  <string name="built_in_search_title">模型内置搜索</string>
-  <string name="calculating">计算中...</string>
+  <string name="calculating">计算中…</string>
   <string name="cancel">取消</string>
   <string name="cancel_edit">取消编辑</string>
   <string name="chain_of_thought_collapse">收起</string>
-  <string name="chain_of_thought_show_more_steps">再显示 %d 步</string>
+  <plurals name="chain_of_thought_show_more_steps">
+    <item quantity="other">再显示 %d 步</item>
+  </plurals>
   <string name="chat_generation_retrying">生成中断，%1$d 秒后重试（第 %2$d 次）</string>
   <string name="chat_input_placeholder">输入消息与AI聊天</string>
   <string name="chat_input_unsupported_file_type">不支持的文件类型：%s</string>
@@ -256,7 +255,9 @@
   <string name="workspace_apt_blocked">公共包操作需要处理。正在运行或中断的 apt 操作会阻断公共环境；进程可能仍在运行时请勿恢复。</string>
   <string name="workspace_apt_process_stopped">我已确认 apt 进程退出</string>
   <string name="workspace_apt_process_stopped_confirm">仅在独立确认操作 %1$s 的 apt/PRoot 进程已经退出后继续。此操作不会恢复软件包；公共环境仍将阻断，直到你使用恢复点恢复。</string>
-  <string name="chat_message_tool_ask_questions">询问 %d 个问题</string>
+  <plurals name="chat_message_tool_ask_questions">
+    <item quantity="other">询问 %d 个问题</item>
+  </plurals>
   <string name="chat_message_tool_call_generic">调用工具 %1$s</string>
   <string name="chat_message_tool_call_label">调用工具 %1$s</string>
   <string name="chat_message_tool_call_result">调用结果</string>
@@ -279,22 +280,14 @@
   <string name="chat_message_tool_scrape_prefix">抓取网站：%1$s</string>
   <string name="chat_message_tool_scrape_web">抓取网页</string>
   <string name="chat_message_tool_search_prefix">搜索: %1$s</string>
-  <string name="chat_message_tool_search_results_count">共 %1$d 条结果</string>
+  <plurals name="chat_message_tool_search_results_count">
+    <item quantity="other">共 %1$d 条结果</item>
+  </plurals>
   <string name="chat_message_tool_search_web">搜索网页: %1$s</string>
   <string name="chat_message_tool_submit">提交</string>
   <string name="chat_page_cancel">取消</string>
   <string name="chat_page_check_title_model_settings">检查标题模型设置</string>
   <string name="chat_page_clear_all_errors">清除全部</string>
-  <string name="chat_page_compress_additional_prompt">附加说明（可选）</string>
-  <string name="chat_page_compress_additional_prompt_hint">指定要保留或关注的内容</string>
-  <string name="chat_page_compress_context">压缩历史</string>
-  <string name="chat_page_compress_context_desc">将对话压缩为摘要以节省令牌</string>
-  <string name="chat_page_compress_context_title">压缩对话历史</string>
-  <string name="chat_page_compress_keep_recent">保留最近的消息</string>
-  <string name="chat_page_compress_not_enough_messages">消息数量不足，无法压缩。请减少保留的消息数量或添加更多消息。</string>
-  <string name="chat_page_compress_target_tokens">目标Token大小</string>
-  <string name="chat_page_compress_warning">⚠️ 压缩上下文将重置当前对话中的所有消息</string>
-  <string name="chat_page_compressing">正在压缩...</string>
   <string name="chat_page_conversation_system_prompt">对话系统提示</string>
   <string name="chat_page_conversation_system_prompt_clear">清除</string>
   <string name="chat_page_conversation_system_prompt_hint">覆盖此对话的助手系统提示</string>
@@ -315,7 +308,6 @@
   <string name="chat_page_history">聊天历史</string>
   <string name="chat_page_menu_ai_translator">AI翻译</string>
   <string name="chat_page_menu_image_generation">图像生成</string>
-  <string name="chat_page_message_count">%d 条消息</string>
   <string name="chat_page_move_to_assistant">移至助手</string>
   <string name="chat_page_new_chat">新聊天</string>
   <string name="chat_page_new_message">新消息</string>
@@ -327,7 +319,9 @@
   <string name="chat_page_search_chats">搜索聊天</string>
   <string name="chat_page_summary_clear">移除总结范围</string>
   <string name="chat_page_summary_preparing">正在整理来源 %1$d/%2$d…</string>
-  <string name="chat_page_summary_scope">%1$d 个历史对话</string>
+  <plurals name="chat_page_summary_scope">
+    <item quantity="other">%1$d 个历史对话</item>
+  </plurals>
   <string name="chat_page_summary_source_empty">选中的对话没有可见文本。</string>
   <string name="chat_page_summary_source_invalid">总结来源助手无效。</string>
   <string name="chat_page_summary_source_missing">部分选中对话已不存在，或不属于来源助手。</string>
@@ -336,7 +330,9 @@
   <string name="chat_page_yesterday">昨天</string>
   <string name="chat_size_dialog_content">当前消息数：%1$d。这可能导致应用崩溃或卡顿，甚至丢失本次对话数据。请尽快新建对话以继续聊天。</string>
   <string name="chat_size_dialog_title">此对话数据过大</string>
-  <string name="citations_count">%1$d 条引用</string>
+  <plurals name="citations_count">
+    <item quantity="other">%1$d 条引用</item>
+  </plurals>
   <string name="code_block_collapse">折叠</string>
   <string name="code_block_copy">复制代码</string>
   <string name="code_block_expand">展开</string>
@@ -344,7 +340,6 @@
   <string name="collapse_translation">折叠翻译</string>
   <string name="confirm">确认</string>
   <string name="confirm_delete">确认删除</string>
-  <string name="copied">已复制</string>
   <string name="copy">复制</string>
   <string name="copy_all">复制全部</string>
   <string name="create_fork">创建分支</string>
@@ -354,9 +349,8 @@
   <string name="delete">删除</string>
   <string name="edit">编辑</string>
   <string name="editing">编辑中</string>
-  <string name="emoji_picker_search_placeholder">搜索表情符号...</string>
+  <string name="emoji_picker_search_placeholder">搜索表情符号…</string>
   <string name="emoji_picker_select_skin_tone">选择肤色</string>
-  <string name="error_title_compress_conversation">对话压缩失败</string>
   <string name="error_title_generate_title">自动生成标题失败</string>
   <string name="error_title_generation">消息生成失败</string>
   <string name="error_title_operation">操作失败</string>
@@ -412,19 +406,16 @@
   <string name="history_page_summary_create_failed">创建总结对话失败</string>
   <string name="history_page_summary_default_title">对话总结</string>
   <string name="history_page_summary_date_empty">该日期范围内没有对话。</string>
-  <string name="history_page_summary_number_hint">例如：1,3,8-10 或会话 UUID</string>
+  <string name="history_page_summary_number_hint">例如：1,3,8–10 或会话 UUID</string>
   <string name="history_page_summary_number_invalid">请输入有效的正整数或编号范围。</string>
   <string name="history_page_summary_number_missing">当前助手不存在这些编号：%1$s</string>
   <string name="history_page_summary_select_all">选择全部对话</string>
-  <string name="history_page_summary_selected">已选 %1$d 项</string>
+  <plurals name="history_page_summary_selected">
+    <item quantity="other">已选 %1$d 项</item>
+  </plurals>
   <string name="history_page_title">聊天历史</string>
   <string name="history_page_undo">撤销</string>
   <string name="history_page_unpin">取消置顶</string>
-  <string name="imggen_page_aspect_ratio">图片比例</string>
-  <string name="imggen_page_aspect_ratio_desc">选择生成图片的宽高比</string>
-  <string name="imggen_page_aspect_ratio_landscape">16:9 横屏</string>
-  <string name="imggen_page_aspect_ratio_portrait">9:16 竖屏</string>
-  <string name="imggen_page_aspect_ratio_square">1:1 正方形</string>
   <string name="imggen_page_cancel">取消</string>
   <string name="imggen_page_cancel_generation_message">您确定要取消图片生成吗？</string>
   <string name="imggen_page_cancel_generation_title">取消生成</string>
@@ -435,10 +426,8 @@
   <string name="imggen_page_generation_count">生成数量</string>
   <string name="imggen_page_generation_count_desc">每次生成的图片数量</string>
   <string name="imggen_page_image_saved_success">图片已保存到相册</string>
-  <string name="imggen_page_model_selection">模型选择</string>
-  <string name="imggen_page_model_selection_desc">选择用于图片生成的AI模型</string>
   <string name="imggen_page_no_generated_images">暂无生成的图片</string>
-  <string name="imggen_page_prompt_placeholder">描述您想要生成的图片...</string>
+  <string name="imggen_page_prompt_placeholder">描述您想要生成的图片…</string>
   <string name="imggen_page_save">保存</string>
   <string name="imggen_page_save_failed">保存失败: %1$s</string>
   <string name="imggen_page_settings_title">图片生成设置</string>
@@ -452,7 +441,7 @@
   <string name="language_simplified_chinese">🇨🇳 简体中文</string>
   <string name="language_spanish">🇪🇸 西班牙语</string>
   <string name="language_traditional_chinese">🇨🇳 繁體中文</string>
-  <string name="mcp_picker_syncing">正在同步MCP服务器...</string>
+  <string name="mcp_picker_syncing">正在同步MCP服务器…</string>
   <string name="mcp_picker_title">MCP服务器</string>
   <string name="menu">菜单</string>
   <string name="menu_page_afternoon_greeting">下午好\uD83D\uDC4B</string>
@@ -529,16 +518,10 @@
   <string name="prompt_page_title">提示词注入</string>
   <string name="prompt_page_unnamed">未命名</string>
   <string name="reasoning_auto">自动</string>
-  <string name="reasoning_auto_desc">让模型自动决定推理级别。</string>
-  <string name="reasoning_custom">自定义推理预算</string>
   <string name="reasoning_heavy">高</string>
-  <string name="reasoning_heavy_desc">模型将使用大量推理来回答问题。</string>
   <string name="reasoning_light">低</string>
-  <string name="reasoning_light_desc">模型将使用少量推理来回答问题。</string>
   <string name="reasoning_medium">中等</string>
-  <string name="reasoning_medium_desc">模型将使用更多推理来回答问题。</string>
   <string name="reasoning_off">关闭</string>
-  <string name="reasoning_off_desc">关闭推理功能，模型将直接回答问题。</string>
   <string name="reasoning_picker_hint">并非所有模型都支持深度调整。请参考模型和提供商文档。</string>
   <string name="reasoning_picker_title">调整模型思考深度</string>
   <string name="reasoning_xhigh">超高</string>
@@ -612,12 +595,12 @@
   <string name="setting_display_page_auto_retry_enabled_title">生成失败时自动重试</string>
   <string name="setting_display_page_auto_retry_resume_title">断点续写</string>
   <string name="setting_display_page_auto_retry_resume_desc">异常中断后保留已收到的内容并接着生成；关闭时重新生成。</string>
-  <string name="setting_display_page_auto_retry_interval_desc">两次尝试同一个请求之间等待多久</string>
   <string name="setting_display_page_auto_retry_interval_title">重试间隔</string>
   <string name="setting_display_page_auto_retry_interval_value">%1$d 秒</string>
   <string name="setting_display_page_auto_retry_max_attempts_title">最大自动重试次数</string>
-  <string name="setting_display_page_auto_retry_max_attempts_value">%1$d 次</string>
-  <string name="setting_display_page_auto_retry_max_duration_desc">一次生成允许用于重试的总时长，用完就停止重试</string>
+  <plurals name="setting_display_page_auto_retry_max_attempts_value">
+    <item quantity="other">%1$d 次</item>
+  </plurals>
   <string name="setting_display_page_auto_retry_max_duration_title">最大重试时间</string>
   <string name="setting_display_page_auto_retry_max_duration_value">%1$d 分钟</string>
   <string name="setting_display_page_chat_font_family_default">默认</string>
@@ -678,7 +661,6 @@
   <string name="setting_display_page_show_user_avatar_title">显示用户头像</string>
   <string name="setting_display_page_skip_crop_image_desc">导入图片或拍照后跳过裁剪界面</string>
   <string name="setting_display_page_skip_crop_image_title">跳过图片编辑</string>
-  <string name="setting_display_page_title">显示设置</string>
   <string name="setting_display_page_use_app_icon_style_loading_indicator_desc">使用应用图标动画替代默认的圆形加载指示器</string>
   <string name="setting_display_page_use_app_icon_style_loading_indicator_title">使用APP图标风格的加载指示器</string>
   <string name="setting_display_page_volume_key_scroll_desc">使用音量键翻页，非常适合电子墨水屏</string>
@@ -734,7 +716,6 @@
   <string name="setting_mcp_page_transport_type_desc">选择MCP服务器的传输协议类型</string>
   <string name="setting_mcp_page_url_label">URL</string>
   <string name="setting_model_page_chat_model">聊天模型</string>
-  <string name="setting_model_page_chat_model_desc">全局默认的聊天模型</string>
   <string name="setting_model_page_compress_model">压缩模型</string>
   <string name="setting_model_page_compress_model_desc">用于压缩对话历史的模型</string>
   <string name="setting_model_page_compress_prompt_vars">变量：{content}、{target_tokens}、{additional_context}</string>
@@ -764,7 +745,9 @@
   <string name="setting_page_built_in_tools_url_context">URL 上下文</string>
   <string name="setting_page_built_in_tools_url_context_desc">启用 URL 内容处理</string>
   <string name="setting_page_chat_storage">聊天记录存储</string>
-  <string name="setting_page_chat_storage_desc">%1$d 个文件，%2$.2f MB</string>
+  <plurals name="setting_page_chat_storage_desc">
+    <item quantity="other">%1$d 个文件，%2$.2f MB</item>
+  </plurals>
   <string name="setting_page_chat_log">运行日志</string>
   <string name="setting_page_chat_log_desc">思考诊断、缓存命中率、工具调用失败、崩溃</string>
   <string name="setting_page_sort">排序</string>
@@ -787,14 +770,11 @@
   <string name="setting_page_data_settings">数据设置</string>
   <string name="setting_page_default_model">默认模型和提示词</string>
   <string name="setting_page_default_model_desc">设置各个功能的默认模型</string>
-  <string name="setting_page_display_setting">显示设置</string>
-  <string name="setting_page_display_setting_desc">管理显示设置</string>
   <string name="setting_page_dynamic_color">动态颜色</string>
   <string name="setting_page_dynamic_color_desc">是否基于壁纸动态生成 app 主题配色</string>
   <string name="setting_page_extensions">扩展管理</string>
   <string name="setting_page_extensions_desc">管理提示词注入、技能等扩展</string>
   <string name="setting_page_general_settings">通用设置</string>
-  <string name="setting_page_interaction_notification_settings">互动与通知</string>
   <string name="setting_page_mcp">MCP</string>
   <string name="setting_page_mcp_desc">配置MCP服务器</string>
   <string name="setting_page_message_display_settings">消息显示</string>
@@ -804,7 +784,6 @@
   <string name="setting_page_search_add_provider">添加提供商</string>
   <string name="setting_page_search_common_options">通用选项</string>
   <string name="setting_page_search_config">配置</string>
-  <string name="setting_page_search_delete_provider">删除提供商</string>
   <string name="setting_page_search_result_size">结果数量</string>
   <string name="setting_page_search_service">搜索服务</string>
   <string name="setting_page_search_service_desc">设置搜索服务</string>
@@ -841,9 +820,6 @@
   <string name="setting_provider_page_api_key">API Key</string>
   <string name="setting_provider_page_api_path">API 路径</string>
   <string name="setting_provider_page_avaliable_models">可用模型</string>
-  <string name="setting_provider_page_balance_api_path">余额 API 路径</string>
-  <string name="setting_provider_page_balance_info">获取账户余额</string>
-  <string name="setting_provider_page_balance_json_key">结果 JSON 键</string>
   <string name="setting_provider_page_basic_settings">基本设置</string>
   <string name="setting_provider_page_chat_model">聊天</string>
   <string name="setting_provider_page_claude_prompt_cache_ttl">提示缓存时长</string>
@@ -870,7 +846,9 @@
   <string name="setting_provider_page_import_success">导入成功</string>
   <string name="setting_provider_page_input_modality">输入模态</string>
   <string name="setting_provider_page_location">位置（例如 us-central1）</string>
-  <string name="setting_provider_page_model_count">%d个模型</string>
+  <plurals name="setting_provider_page_model_count">
+    <item quantity="other">%d个模型</item>
+  </plurals>
   <string name="setting_provider_page_model_display_name">模型显示名称</string>
   <string name="setting_provider_page_model_display_name_placeholder">例如：GPT-3.5, 用于UI显示</string>
   <string name="setting_provider_page_model_id">模型ID</string>
@@ -929,7 +907,7 @@
   <string name="skills_page_add_title">添加技能</string>
   <string name="skills_page_delete_message">确定要删除“%s”吗？此操作无法撤销。</string>
   <string name="skills_page_delete_title">删除技能</string>
-  <string name="skills_page_downloading">正在下载...</string>
+  <string name="skills_page_downloading">正在下载…</string>
   <string name="skills_page_empty_hint">点击右下角的 + 按钮以添加技能</string>
   <string name="skills_page_empty_title">无技能</string>
   <string name="skills_page_import_confirm">导入</string>
@@ -964,7 +942,7 @@
   <string name="tag_input_dialog_create_new">创建新标签</string>
   <string name="tag_input_dialog_existing_tags">现有标签</string>
   <string name="tag_input_dialog_label">标签名称</string>
-  <string name="tag_input_dialog_placeholder">请输入标签名称...</string>
+  <string name="tag_input_dialog_placeholder">请输入标签名称…</string>
   <string name="tag_input_dialog_tag_exists">该名称的标签已存在</string>
   <string name="tag_input_dialog_title">添加标签</string>
   <string name="take_picture">拍照</string>
@@ -982,12 +960,12 @@
   <string name="title_activity_safe_mode">安全模式</string>
   <string name="tools_warning">当前模型未开启工具调用，请在设置内启用模型的工具能力，再使用搜索/MCP等功能</string>
   <string name="translate">翻译</string>
-  <string name="translating">翻译中...</string>
+  <string name="translating">翻译中…</string>
   <string name="translation_clear">清空翻译</string>
   <string name="translation_language_selection_title">选择翻译语言</string>
   <string name="translation_text">译文</string>
   <string name="translator_page_cancel">取消</string>
-  <string name="translator_page_input_placeholder">请输入要翻译的文本...</string>
+  <string name="translator_page_input_placeholder">请输入要翻译的文本…</string>
   <string name="translator_page_result_placeholder">翻译结果将显示在这里</string>
   <string name="translator_page_title">翻译</string>
   <string name="translator_page_translate">翻译</string>
@@ -1051,15 +1029,11 @@
   <string name="workspace_page_empty_desc">创建一个以使用文件工具和沙箱环境</string>
   <string name="workspace_page_name">名称</string>
   <string name="workspace_detail_title">工作区详情</string>
-  <string name="workspace_detail_tab_basic">基本</string>
   <string name="workspace_detail_tab_files">文件</string>
   <string name="workspace_detail_import_file">导入文件</string>
-  <string name="workspace_detail_rootfs_install_failed">Rootfs 安装失败</string>
   <string name="workspace_detail_delete_directory">删除目录</string>
   <string name="workspace_detail_delete_file">删除文件</string>
   <string name="workspace_detail_will_delete">将删除 %s.</string>
-  <string name="workspace_detail_installing">安装中</string>
-  <string name="workspace_detail_reinstall_rootfs">重新安装 Rootfs</string>
   <string name="workspace_detail_install_rootfs">安装 Rootfs</string>
   <string name="workspace_detail_workspace_info">工作区</string>
   <string name="workspace_detail_name">名称</string>
@@ -1074,65 +1048,25 @@
   <string name="workspace_detail_runtime_installed_at">安装时间</string>
   <string name="workspace_detail_runtime_tools">已检测工具</string>
   <string name="workspace_detail_runtime_warnings">警告</string>
-  <string name="workspace_detail_audit_title">工作区审计</string>
-  <string name="workspace_detail_audit_app_side">应用侧记录；不保证防篡改</string>
-  <string name="workspace_detail_audit_empty">暂无审计记录</string>
   <string name="workspace_detail_storage_title">存储</string>
   <string name="workspace_detail_storage_runtime">运行文件占用</string>
   <string name="workspace_detail_storage_files">文件占用</string>
-  <string name="workspace_detail_storage_linux">Linux 占用</string>
-  <string name="workspace_detail_storage_snapshots">快照占用</string>
   <string name="workspace_detail_storage_shell_timeout">Shell 最大超时</string>
-  <string name="workspace_detail_storage_seconds">%1$d 秒</string>
-  <string name="workspace_detail_snapshot_soft_limit">软限制：每个工作区最多 %1$d 个快照，总计 %2$s</string>
-  <string name="workspace_detail_snapshot_app_side">仅为应用侧能力，不是硬配额；不会自动删除文件或 Rootfs。</string>
-  <string name="workspace_detail_snapshots_title">工作区快照</string>
-  <string name="workspace_detail_snapshot_scope">每个快照只包含本工作区元数据、files.tar 和 linux.tar。快照保存在应用私有目录，不会挂载给任何 Shell。</string>
-  <string name="workspace_detail_snapshot_empty">暂无快照</string>
-  <string name="workspace_detail_snapshot_create">创建快照</string>
-  <string name="workspace_detail_snapshot_restore">恢复</string>
-  <string name="workspace_detail_snapshot_restore_confirm">当前工作区会先移入 recovery 再替换；恢复前会创建 PRE_RESTORE 快照，操作受应用侧软限制约束。</string>
-  <string name="workspace_detail_snapshot_delete">删除快照</string>
-  <string name="workspace_detail_snapshot_delete_confirm">只会删除这个应用私有快照文件，不会删除当前工作区的文件或 Rootfs。</string>
-  <string name="workspace_detail_snapshot_reason_manual">手动</string>
-  <string name="workspace_detail_snapshot_reason_pre_restore">恢复前</string>
-  <string name="workspace_detail_snapshot_error">快照操作失败</string>
-  <string name="workspace_detail_snapshot_limit_title">已达到快照限制</string>
-  <string name="workspace_detail_snapshot_limit_current">当前快照：%1$d/%2$d；占用：%3$s/%4$s。</string>
-  <string name="workspace_detail_snapshot_limit_instruction">请在下方快照列表中手动删除一个快照后重试，不会自动删除任何内容。</string>
-  <string name="workspace_detail_snapshot_limit_open_list">打开快照列表</string>
+  <plurals name="workspace_detail_storage_seconds">
+    <item quantity="other">%1$d 秒</item>
+  </plurals>
   <string name="workspace_detail_loading">加载中</string>
-  <string name="workspace_detail_enable_shell">启用 Shell</string>
-  <string name="workspace_detail_enable_shell_desc">允许此工作区使用本地Rootfs运行终端环境</string>
-  <string name="workspace_detail_tool_approval">工具审批</string>
-  <string name="workspace_detail_tool_approval_desc">启用后，AI 调用此工具前需要用户确认</string>
-  <string name="workspace_detail_tool_list_files">列出文件</string>
-  <string name="workspace_detail_tool_read_file">读取文件</string>
-  <string name="workspace_detail_tool_write_file">写入文件</string>
-  <string name="workspace_detail_tool_edit_file">编辑文件</string>
-  <string name="workspace_detail_tool_delete_file">删除文件</string>
-  <string name="workspace_detail_tool_move_file">移动文件</string>
-  <string name="workspace_detail_tool_shell">执行命令</string>
   <string name="workspace_detail_install_rootfs_desc">将下载 tar.gz 并解压到 %s 的 Linux 目录。</string>
   <string name="workspace_detail_download_url">tar.gz 下载链接</string>
-  <string name="workspace_detail_area_files">文件</string>
-  <string name="workspace_detail_area_rootfs">Rootfs</string>
-  <string name="workspace_detail_empty_directory">空目录</string>
   <string name="workspace_detail_shell_disabled">禁用</string>
   <string name="workspace_detail_shell_installing">安装中</string>
   <string name="workspace_detail_shell_ready">就绪</string>
   <string name="workspace_detail_shell_broken">错误</string>
   <string name="workspace_detail_downloading">正在下载 %1$s%2$s</string>
-  <string name="workspace_detail_extracting">提取 %1$d 个项目%2$s</string>
+  <plurals name="workspace_detail_extracting">
+    <item quantity="other">提取 %1$d 个项目%2$s</item>
+  </plurals>
   <string name="workspace_detail_install_complete">安装完成</string>
-  <string name="workspace_terminal_title">终端</string>
-  <string name="workspace_terminal_title_with_name">%s · 终端</string>
-  <string name="workspace_terminal_not_installed">请先安装 Rootfs</string>
-  <string name="workspace_terminal_loading">正在加载工作区…</string>
-  <string name="workspace_terminal_exited">终端已退出</string>
-  <string name="workspace_terminal_unavailable">终端不可用</string>
-  <string name="workspace_terminal_busy_hint">工作区或其公共环境正被占用。请关闭其他终端或等待任务结束再重试。</string>
-  <string name="workspace_terminal_retry">重试</string>
   <string name="workspace_shared_title">公共 Linux 环境</string>
   <string name="workspace_shared_desc">一套由多个工作区共用的公共 Rootfs。切换、恢复和维护会影响所有引用它的工作区。</string>
   <string name="workspace_shared_badge_shared">使用公共环境</string>
@@ -1158,11 +1092,7 @@
   <string name="workspace_shared_switch_to_private_confirm">该工作区将重新使用自己的 Rootfs。私有 Rootfs 缺失或不完整时，切换会被拒绝。</string>
   <string name="workspace_shared_restore_recovery_confirm">公共 Rootfs 将被已保留的恢复点替换。所有使用公共环境的工作区都受影响。</string>
   <string name="workspace_shared_maintenance_confirm">将在公共 Rootfs 上打开独占维护 shell。要求当前没有其他会话在运行，会先写入恢复点，并在退出前阻塞所有引用工作区。</string>
-  <string name="workspace_shared_maintenance_title">维护终端</string>
-  <string name="workspace_shared_maintenance_notice">公共 Rootfs 上的独占维护 shell。启动前已写入恢复点，退出后才会释放公共环境。</string>
-  <string name="workspace_shared_terminal_hint">该终端使用与其他工作区共用的公共 Linux 环境。</string>
   <string name="workspace_shared_install_affects_all">该工作区使用公共 Linux 环境，安装或替换 Rootfs 会影响所有引用它的工作区。</string>
-  <string name="workspace_shared_error_title">公共环境操作失败</string>
   <string name="extensions_page_workspace">工作区</string>
   <string name="extensions_page_workspace_desc">管理可由Agent访问的本地工作目录</string>
   <string name="workspace_select">选择工作区</string>
@@ -1189,21 +1119,10 @@
   <string name="tool_ui_read_file_default">读取文件</string>
   <string name="tool_ui_write_file">写入: %s</string>
   <string name="tool_ui_write_file_default">写入文件</string>
-  <string name="tool_ui_list_files">列表：%s</string>
-  <string name="tool_ui_list_files_default">列出文件</string>
-  <string name="tool_ui_list_files_empty">空</string>
-  <string name="tool_ui_list_files_items">%1$d 项: %2$s</string>
-  <string name="tool_ui_delete_file">删除: %s</string>
-  <string name="tool_ui_delete_file_default">删除文件</string>
-  <string name="tool_ui_deleted">已删除 %s</string>
-  <string name="tool_ui_delete_failed">删除 %s 失败</string>
-  <string name="tool_ui_move_file">移动文件</string>
   <string name="tool_ui_shell">Shell: %s</string>
   <string name="tool_ui_shell_default">Shell</string>
   <string name="tool_ui_shell_timeout">timeout</string>
   <string name="tool_ui_shell_exit">exit %s</string>
-  <string name="tool_ui_speaking">朗读: %s</string>
-  <string name="tool_ui_replay">重播</string>
   <string name="tool_ui_delete_memory">删除记忆</string>
   <string name="tool_ui_file">文件</string>
   <string name="workspace_page_name_duplicate">名称已存在</string>
@@ -1235,11 +1154,8 @@
   <string name="chat_page_folder_add">新建</string>
   <string name="chat_page_delete_folder_confirm">删除文件夹 "%1$s"？其中的对话不会被删除，只会从文件夹中移除。</string>
   <string name="chat_page_delete_folder_generating">此文件夹中有对话仍在生成中，请停止后再删除。</string>
-  <string name="assistant_page_context_message_limit">上下文消息限制</string>
-  <string name="assistant_page_context_message_limit_desc">限制发送给模型的最近消息数量。超出限制时，上下文会一次性缩减至约一半，而非每轮丢弃一条消息，从而保持请求前缀稳定，并使提示词缓存在多轮对话中持续生效。</string>
-  <string name="assistant_page_context_message_limit_count">上下文消息限制: %d</string>
-  <string name="assistant_page_context_message_limit_unlimited">无限上下文消息</string>
-  <string name="assistant_page_context_message_limit_warning">限制上下文会在每次上下文被修剪时使提示词缓存失效。更大的限制修剪频率更低；无限制则从不修剪，并保持缓存完全完好。</string>
   <string name="reasoning_max">最大</string>
+  <string name="safe_mode_enter_app">进入应用</string>
+  <string name="theme_name_claude">Claude</string>
 </resources>
 

@@ -31,7 +31,7 @@ data class WorkspaceArchiveManifest(
             "Unsupported workspace archive version: $formatVersion"
         }
         require(createdAt > 0L) { "Workspace archive creation time is invalid" }
-        require(databaseVersion in setOf(31, 32)) {
+        require(databaseVersion in setOf(31, 32, 33)) {
             "Unsupported workspace archive database version $databaseVersion"
         }
         require(settingsPath == SETTINGS_PATH) { "Unsupported settings path: $settingsPath" }

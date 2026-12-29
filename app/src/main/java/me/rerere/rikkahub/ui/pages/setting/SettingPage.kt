@@ -51,8 +51,10 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -287,7 +289,8 @@ private fun SettingsMenuRow(
     dragHandle: @Composable () -> Unit,
 ) {
     val navController = LocalNavController.current
-    val selectorWidth = (LocalConfiguration.current.screenWidthDp.dp - 200.dp).coerceIn(112.dp, 150.dp)
+    val containerWidth = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val selectorWidth = (containerWidth - 200.dp).coerceIn(112.dp, 150.dp)
     val topCorner = if (first || dragging) 20.dp else 4.dp
     val bottomCorner = if (last || dragging) 20.dp else 4.dp
     Surface(
@@ -320,7 +323,7 @@ private fun SettingsMenuRow(
                             val storage by produceState(-1 to 0L) { value = countChatFiles() }
                             Text(
                                 if (storage.first == -1) stringResource(R.string.calculating)
-                                else stringResource(R.string.setting_page_chat_storage_desc, storage.first, storage.second / 1024 / 1024.0)
+                                else pluralStringResource(R.plurals.setting_page_chat_storage_desc, storage.first, storage.first, storage.second / 1024 / 1024.0)
                             )
                         }
                         else -> Text(stringResource(item.descriptionRes))

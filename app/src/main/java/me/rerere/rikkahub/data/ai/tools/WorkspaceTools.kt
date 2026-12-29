@@ -497,7 +497,9 @@ internal fun normalizeAiWorkspacePath(rawPath: String): AiWorkspacePath {
     require(path.isNotBlank()) { "path is required" }
     require(!path.contains('\u0000')) { "path contains invalid character" }
     require(path == WORKSPACE_ROOT || path.startsWith("$WORKSPACE_ROOT/")) {
-        "path must remain inside $WORKSPACE_ROOT"
+        "path must remain inside $WORKSPACE_ROOT. Android internal paths are not file-tool paths. " +
+            "Use workspace_list_files to locate the file under /workspace; if Python created it in a temporary directory, " +
+            "save it to /workspace before reading. Do not retry the same internal path."
     }
     val relative = normalizeRelativeWorkspacePath(path.removePrefix(WORKSPACE_ROOT).trimStart('/'))
     return AiWorkspacePath(

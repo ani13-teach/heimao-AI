@@ -109,7 +109,7 @@ fun Switch(
         Box(
             modifier = Modifier
                 .padding(dimensions.thumbPadding)
-                .offset(x = thumbOffset)
+                .offset { androidx.compose.ui.unit.IntOffset(thumbOffset.roundToPx(), 0) }
                 .size(dimensions.thumbSize)
                 .shadow(
                     elevation = if (enabled) 2.dp else 0.dp,

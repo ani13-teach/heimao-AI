@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.ui.pages.setting.components
 
-import me.rerere.ai.provider.BalanceOption
 import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
@@ -19,17 +18,11 @@ class ProviderConfigureConvertToTest {
             modelId = "gpt-custom",
             displayName = "GPT Custom"
         )
-        val balanceOption = BalanceOption(
-            enabled = true,
-            apiPath = "/custom/credits",
-            resultPath = "data.balance"
-        )
         val original = ProviderSetting.OpenAI(
             id = Uuid.random(),
             enabled = false,
             name = "My Provider",
             models = listOf(model),
-            balanceOption = balanceOption,
             apiKey = "sk-test",
             baseUrl = "https://api.openai.com/v1"
         )
@@ -42,7 +35,6 @@ class ProviderConfigureConvertToTest {
         assertEquals(original.enabled, google.enabled)
         assertEquals(original.name, google.name)
         assertEquals(original.models, google.models)
-        assertEquals(original.balanceOption, google.balanceOption)
         assertEquals(original.apiKey, google.apiKey)
         assertEquals("https://generativelanguage.googleapis.com/v1beta", google.baseUrl)
     }

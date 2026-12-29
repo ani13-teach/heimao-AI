@@ -40,9 +40,19 @@ class WorkspaceFileSystem(
             WorkspaceFileSort.MODIFIED -> compareByDescending<File> { it.lastModified() }.thenBy { it.name }
             WorkspaceFileSort.SIZE -> compareByDescending<File> { it.length() }.thenBy { it.name }
         }
-        val entries = requireNotNull(directory.listFiles()) { "Cannot list directory: $path" }
+        val children = if (query.isEmpty()) {
+            requireNotNull(directory.listFiles()) { "Cannot list directory: $path" }.asSequence()
+        } else {
+            directory.walkTopDown()
+                .onEnter { !it.name.startsWith(".l2s.") && !Files.isSymbolicLink(it.toPath()) }
+                .onFail { _, error -> throw error }
+                .filter { it != directory && !Files.isSymbolicLink(it.toPath()) }
+        }
+        val entries = children
+            .onEach { if (Thread.currentThread().isInterrupted) throw InterruptedException() }
             .filter { !it.name.startsWith(".l2s.") && it.name.contains(query, ignoreCase = true) }
-            .sortedWith(compareBy<File> { !it.isDirectory }.then(order))
+            .sortedWith(compareBy<File> { !it.isDirectory }.then(order).thenBy { it.relativeTo(directory).invariantSeparatorsPath })
+            .toList()
         return WorkspaceDirectoryPage(entries.drop(offset).take(limit).map { it.toEntry(root) }, entries.size)
     }
 

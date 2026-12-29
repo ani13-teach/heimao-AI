@@ -22,9 +22,11 @@ The release application ID remains `me.rerere.rikkahub`. Back up and check signi
 - Image generation and editing in chat, enabled by default per assistant under Assistant settings → Local Tools → Chat images. Disabling removes image tools and instructions from subsequent chat requests; the standalone image page remains available.
 - Memory, permanent conversation numbers, history search and multi-conversation summaries.
 - Automatic context compression and retrieval of saved originals without deleting chat records.
-- Bounded built-in commands, local Python, workspace files and independent HOME; no Linux installation required.
+- Bounded built-in commands, local Python, workspace files and independent HOME; no Linux installation required. The file browser searches names in the current directory and all subdirectories and shows each match's location.
 - Native Code Mode uses JavaScript to call the current assistant's MCP, search and workspace tools, filter or aggregate results locally, and send only script output to the model. The default catalog contains brief tool purposes; full parameters and examples are retrieved on demand. Small definitions for directory listing, file reading and capability lookup remain available in advance. Operation details are saved with the chat.
 - Prompt-cache controls, usage diagnostics, full workspace backups.
+- Device-local token statistics filtered by provider, model and date, with prominent cache hit rate and total tokens. Providers are ranked by token usage in the selected date range and can be searched; expandable details retain cache hit rate when collapsed and show input/output/cached tokens and average time to first response. Statistics start after enabling this feature, survive chat/log deletion, and stay on the device; first-response timing covers streaming requests only.
+- Independently selectable error, cache and reasoning logs with diagnostic export. Error logging alone includes redacted response diagnostics when Code Mode cannot parse an MCP result, with bounded previews and truncation markers.
 
 The default runtime does not provide full Bash or apt. The old Web UI, ASR/TTS, Lorebook and character-card import have been removed.
 

@@ -41,6 +41,8 @@ data class ConversationEntity(
     val summarySourceAssistantId: String = "",
     @ColumnInfo("summary_source_conversation_ids", defaultValue = "[]")
     val summarySourceConversationIds: String = "[]",
+    @ColumnInfo("chat_model_id")
+    val chatModelId: String? = null,
     @ColumnInfo("summary_context", defaultValue = "")
     val summaryContext: String = "",
 )

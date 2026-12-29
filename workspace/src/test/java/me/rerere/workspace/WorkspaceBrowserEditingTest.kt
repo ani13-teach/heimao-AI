@@ -19,6 +19,86 @@ class WorkspaceBrowserEditingTest {
         assertEquals(610, all.map { it.path }.distinct().size)
     }
 
+    @Test fun nameSearchFindsNestedFilesWithoutMatchingTheirContentsOrParentNames() {
+        File(temporary.root, "一级/二级/三级/四级").mkdirs()
+        File(temporary.root, "一级/二级/报告.TXT").writeText("third level")
+        File(temporary.root, "一级/二级/三级/四级/报告.txt").writeText("deeper")
+        File(temporary.root, "一级/二级/内容.txt").writeText("报告")
+        File(temporary.root, "报告文件夹").mkdir()
+        File(temporary.root, "报告文件夹/其他.txt").writeText("unrelated name")
+
+        val result = files.listPage(temporary.root, "", 0, 100, "报告")
+        assertEquals(listOf("报告文件夹", "一级/二级/报告.TXT", "一级/二级/三级/四级/报告.txt"), result.entries.map { it.path })
+        assertEquals(3, result.totalEntries)
+        assertEquals(2, files.listPage(temporary.root, "", 0, 100, "报告.txt").totalEntries)
+    }
+
+    @Test fun searchStaysInSelectedSubtreeAndClearingItRestoresDirectChildren() {
+        File(temporary.root, "selected/deep").mkdirs()
+        File(temporary.root, "sibling/deep").mkdirs()
+        File(temporary.root, "selected/deep/target.txt").writeText("inside")
+        File(temporary.root, "sibling/deep/target.txt").writeText("outside")
+        File(temporary.root, "selected/direct.txt").writeText("direct")
+
+        assertEquals(listOf("selected/deep/target.txt"), files.listPage(temporary.root, "selected", 0, 100, "TARGET").entries.map { it.path })
+        val unfiltered = files.listPage(temporary.root, "selected", 0, 100)
+        assertEquals(listOf("selected/deep", "selected/direct.txt"), unfiltered.entries.map { it.path })
+        assertEquals(2, unfiltered.totalEntries)
+    }
+
+    @Test fun nestedSearchSortsAndPaginatesDuplicateNamesConsistently() {
+        listOf("b", "a", "c").forEachIndexed { index, directory ->
+            File(temporary.root, directory).mkdir()
+            File(temporary.root, "$directory/target.txt").apply {
+                writeText("x".repeat(index + 1))
+                setLastModified((index + 1) * 2000L)
+            }
+        }
+        val pages = (0..2).map { files.listPage(temporary.root, "", it, 1, "target") }
+        assertTrue(pages.all { it.totalEntries == 3 })
+        assertEquals(listOf("a/target.txt", "b/target.txt", "c/target.txt"), pages.flatMap { it.entries }.map { it.path })
+        assertEquals(listOf("c/target.txt", "a/target.txt", "b/target.txt"), files.listPage(temporary.root, "", 0, 100, "target", WorkspaceFileSort.SIZE).entries.map { it.path })
+        assertEquals(listOf("c/target.txt", "a/target.txt", "b/target.txt"), files.listPage(temporary.root, "", 0, 100, "target", WorkspaceFileSort.MODIFIED).entries.map { it.path })
+    }
+
+    @Test fun nestedSearchExcludesInternalDirectoriesAndFiles() {
+        File(temporary.root, ".l2s.hidden/deep").mkdirs()
+        File(temporary.root, ".l2s.hidden/deep/target.txt").writeText("internal")
+        File(temporary.root, ".l2s.target.txt").writeText("internal")
+        File(temporary.root, "visible").mkdir()
+        File(temporary.root, "visible/target.txt").writeText("visible")
+        assertEquals(listOf("visible/target.txt"), files.listPage(temporary.root, "", 0, 100, "target").entries.map { it.path })
+    }
+
+    @Test fun nestedSearchDoesNotFollowLinksOutsideTheDirectoryOrIntoCycles() {
+        val root = temporary.newFolder("workspace")
+        val outside = temporary.newFolder("outside")
+        File(outside, "target.txt").writeText("outside")
+        File(root, "target.txt").writeText("inside")
+        try {
+            java.nio.file.Files.createSymbolicLink(File(root, "outside").toPath(), outside.toPath())
+            java.nio.file.Files.createSymbolicLink(File(root, "loop").toPath(), root.toPath())
+            java.nio.file.Files.createSymbolicLink(File(root, "target-link.txt").toPath(), File(outside, "target.txt").toPath())
+        } catch (unsupported: UnsupportedOperationException) {
+            org.junit.Assume.assumeNoException(unsupported)
+            return
+        } catch (denied: java.nio.file.FileSystemException) {
+            org.junit.Assume.assumeNoException(denied)
+            return
+        }
+        assertEquals(listOf("target.txt"), files.listPage(root, "", 0, 100, "target").entries.map { it.path })
+    }
+
+    @Test fun nestedSearchStopsWhenInterrupted() {
+        File(temporary.root, "target.txt").writeText("inside")
+        try {
+            Thread.currentThread().interrupt()
+            assertThrows(InterruptedException::class.java) { files.listPage(temporary.root, "", 0, 100, "target") }
+        } finally {
+            Thread.interrupted()
+        }
+    }
+
     @Test fun sortingRetainsFoldersFirstAndUsesActualSizesAndDates() {
         File(temporary.root, "folder").mkdir()
         File(temporary.root, "small.txt").apply { writeText("a"); setLastModified(1000) }

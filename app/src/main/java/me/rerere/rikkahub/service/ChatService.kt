@@ -97,7 +97,8 @@ import me.rerere.rikkahub.data.ai.aggregateCandidates
 import me.rerere.rikkahub.data.ai.runWithAggregateModels
 import me.rerere.rikkahub.data.datastore.aggregateModel
 import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.findProviderForRequest
+import me.rerere.rikkahub.data.datastore.getChatModel
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.files.FilesManager
@@ -204,6 +205,7 @@ internal fun createForkedConversation(
     customSystemPrompt = source.customSystemPrompt,
     modeInjectionIds = source.modeInjectionIds,
     workspaceCwd = source.workspaceCwd,
+    chatModelId = source.chatModelId,
     newConversation = true,
 )
 
@@ -269,6 +271,20 @@ private val outputTransformers by lazy {
         Base64ImageToLocalFileTransformer,
         RegexOutputTransformer,
     )
+}
+
+internal suspend fun mutateConversationState(
+    mutex: Mutex,
+    state: StateFlow<Conversation>,
+    owner: Uuid,
+    transform: (Conversation) -> Conversation,
+    persist: suspend (Conversation) -> Unit,
+) {
+    mutex.withLock {
+        val current = state.value
+        check(current.assistantId == owner) { "Conversation owner changed while waiting to edit" }
+        persist(transform(current))
+    }
 }
 
 class ChatService(
@@ -1033,12 +1049,12 @@ class ChatService(
             val plan = aggregateCandidates(aggregate, settings, emptyList(), needsTools = false)
             return runWithAggregateModels(
                 candidates = plan.models, skipped = plan.skipped, outputStarted = { false },
-                label = { candidate -> "${candidate.findProvider(settings.providers)?.name} / ${candidate.modelId}" },
+                label = { candidate -> "${candidate.findProviderForRequest(settings.providers)?.name} / ${candidate.modelId}" },
             ) { candidate ->
                 reduceSummarySource(source, assistant, candidate, settings.copy(autoRetryEnabled = false), processingStatus)
             }
         }
-        val provider = model.findProvider(settings.providers)
+        val provider = model.findProviderForRequest(settings.providers)
             ?: error("Provider not found")
         val providerHandler = providerManager.getProviderByType(provider)
         val params = backgroundTextGenerationParams(model, assistant.reasoningLevel).copy(
@@ -1138,7 +1154,11 @@ class ChatService(
         val continuationAggregateId = initialConversation.currentMessages.lastOrNull()
             ?.takeIf { messageRange == null && it.role == MessageRole.ASSISTANT && it.getTools().isNotEmpty() }
             ?.aggregateModelId
-        val model = settings.findModelById(selectedModelId ?: continuationAggregateId ?: assistant.chatModelId ?: settings.chatModelId)
+        val model = if (selectedModelId != null || continuationAggregateId != null) {
+            settings.findModelById(selectedModelId ?: continuationAggregateId)
+        } else {
+            settings.getChatModel(initialConversation)
+        }
         val senderName = if (assistant.useAssistantAvatar) {
             assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
         } else {
@@ -1557,7 +1577,7 @@ class ChatService(
                     Logging.log(TAG, "generateTitle: ${failed.modelId} failed: ${error.message}")
                 },
             ) { candidate ->
-                val provider = candidate.findProvider(settings.providers)
+                val provider = candidate.findProviderForRequest(settings.providers)
                     ?: return@runWithModelFallback null
                 val providerHandler = providerManager.getProviderByType(provider)
                 val resultMessages = providerHandler.generateTextWithModelTransport(
@@ -1571,12 +1591,8 @@ class ChatService(
                 resultMessages.lastOrNull()?.toText()?.trim()?.takeIf { it.isNotBlank() }
             }
 
-            // 生成完，conversation可能不是最新了，因此需要重新获取
-            conversationRepo.getConversationById(conversation.id)?.let {
-                saveConversation(
-                    conversationId,
-                    it.copy(title = title)
-                )
+            mutateConversation(conversationId, conversation.assistantId) { current ->
+                if (current.title == conversation.title) current.copy(title = title) else current
             }
         }.onFailure {
             // 取消不是生成失败：不记错误卡片，让取消照常向上传播
@@ -1609,7 +1625,7 @@ class ChatService(
                     .takeLast(8).joinToString("\n\n") { it.summaryAsText(maxLength = 500) },
             )
             val suggestions = runWithModelFallback(candidates) { candidate ->
-                val provider = candidate.findProvider(settings.providers)
+                val provider = candidate.findProviderForRequest(settings.providers)
                     ?: return@runWithModelFallback null
                 val providerHandler = providerManager.getProviderByType(provider)
                 val resultMessages = providerHandler.generateTextWithModelTransport(
@@ -1624,17 +1640,10 @@ class ChatService(
                     .takeIf { it.isNotEmpty() }
             }
 
-            val latestConversation = conversationRepo.getConversationById(conversationId)
-                ?: sessions[conversationId]?.state?.value
-                ?: conversation
-            saveConversation(
-                conversationId,
-                latestConversation.copy(
-                    chatSuggestions = suggestions.take(
-                        10
-                    )
-                )
-            )
+            val source = GenerationMessageSnapshot.capture(conversation)
+            mutateConversation(conversationId, conversation.assistantId) { current ->
+                if (source.matches(current)) current.copy(chatSuggestions = suggestions.take(10)) else current
+            }
         }.onFailure {
             if (it is CancellationException) throw it
             it.printStackTrace()
@@ -1652,6 +1661,7 @@ class ChatService(
                 assistantId = current.assistantId,
                 workspaceCwd = current.workspaceCwd,
                 folderId = current.folderId,
+                chatModelId = current.chatModelId,
             )
         }
         checkFilesDelete(session.state.value, before)
@@ -1663,9 +1673,37 @@ class ChatService(
                 assistantId = current.assistantId,
                 workspaceCwd = current.workspaceCwd,
                 folderId = current.folderId,
+                chatModelId = current.chatModelId,
             )
         }
     }
+
+    fun setChatModel(conversationId: Uuid, modelId: Uuid): Job =
+        launchWithConversationReference(conversationId) {
+            try {
+                val session = getOrCreateSession(conversationId)
+                session.awaitInitialized()
+                val owner = session.state.value.assistantId
+                workspaceAccessGate.withAssistantMutation(owner.toString()) {
+                    conversationMoveLocks.computeIfAbsent(conversationId) { Mutex() }.withLock {
+                        requireConversationAvailable(conversationId)
+                        check(session.state.value.assistantId == owner) { "Conversation owner changed" }
+                        check(settingsStore.settingsFlow.first().findModelById(modelId) != null) {
+                            "所选模型已失效，请重新选择模型"
+                        }
+                        selectConversationModel(
+                            state = session.state,
+                            modelId = modelId,
+                            rememberDefault = settingsStore::updateAssistantModel,
+                            persist = conversationRepo::updateConversationChatModel,
+                        )
+                    }
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                addError(error, conversationId, title = "模型选择保存失败")
+            }
+        }
 
     suspend fun updateConversationWorkspaceCwd(conversationId: Uuid, workspaceCwd: String?) {
         val conversation = conversationRepo.getConversationById(conversationId)
@@ -1905,11 +1943,13 @@ class ChatService(
         transform: (Conversation) -> Conversation,
     ) {
         workspaceAccessGate.withAssistantMutation(owner.toString()) {
-            conversationMoveLocks.computeIfAbsent(conversationId) { Mutex() }.withLock {
-                val current = getConversationFlow(conversationId).value
-                check(current.assistantId == owner) { "Conversation owner changed while waiting to edit" }
-                saveConversationLocked(conversationId, transform(current))
-            }
+            mutateConversationState(
+                mutex = conversationMoveLocks.computeIfAbsent(conversationId) { Mutex() },
+                state = getOrCreateSession(conversationId).state,
+                owner = owner,
+                transform = transform,
+                persist = { saveConversationLocked(conversationId, it) },
+            )
         }
     }
 

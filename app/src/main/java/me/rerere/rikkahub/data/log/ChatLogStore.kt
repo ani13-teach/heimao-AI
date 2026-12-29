@@ -138,17 +138,9 @@ class ChatLogStore(
 
     /** 记一次工具调用失败。成功不记。 */
     fun recordToolFailure(toolName: String, error: Throwable, input: ToolCallInput? = null) {
-        if (!errorLogsEnabled) return
-        record(
-            ChatLogEntry.ToolFailure(
-                timestamp = System.currentTimeMillis(),
-                toolName = sanitizeLogText(toolName),
-                errorType = error.javaClass.name,
-                errorMessage = sanitizeToolFailureMessage(error.message ?: "", input),
-                upstreamCode = extractUpstreamCode(error),
-                input = input?.sanitized(),
-            )
-        )
+        val entry = toolFailureEntry(settingsStore.settingsFlow.value.chatLogCategories, toolName, error, input)
+            ?: return
+        record(entry)
     }
 
     /** 记一次记忆工具调用失败。成功不记。 */

@@ -33,7 +33,7 @@ fun WorkspaceTerminalPage(id: String, initialCwd: String = "") {
     var leaveDialog by remember { mutableStateOf(false) }
     var cwdDialog by remember { mutableStateOf(false) }
     var helpDialog by remember { mutableStateOf(false) }
-    var elapsed by remember { mutableStateOf(0L) }
+    var elapsed by remember { mutableLongStateOf(0L) }
     val leave = { if (terminal.running) leaveDialog = true else nav.popBackStack() }
     BackHandler(terminal.running) { leaveDialog = true }
     LaunchedEffect(id, initialCwd) { vm.setTerminalCwd(initialCwd) }

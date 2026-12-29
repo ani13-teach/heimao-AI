@@ -46,7 +46,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -79,7 +79,7 @@ fun WebDavTab(vm: BackupVM) {
     val webDavConfig = settings.webDavConfig
     val backupItemsState by vm.webDavBackupItems.collectAsStateWithLifecycle()
     val toaster = LocalToaster.current
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var showBackupFiles by remember { mutableStateOf(false) }
     var restoringItemId by remember { mutableStateOf<String?>(null) }
@@ -103,13 +103,13 @@ fun WebDavTab(vm: BackupVM) {
                 vm.backup()
                 vm.loadBackupFileItems()
                 toaster.show(
-                    context.getString(R.string.backup_page_backup_success),
+                    resources.getString(R.string.backup_page_backup_success),
                     type = ToastType.Success,
                 )
             } catch (error: Throwable) {
                 error.printStackTrace()
                 toaster.show(
-                    error.message ?: context.getString(R.string.backup_page_unknown_error),
+                    error.message ?: resources.getString(R.string.backup_page_unknown_error),
                     type = ToastType.Error,
                 )
             } finally {
@@ -137,7 +137,7 @@ fun WebDavTab(vm: BackupVM) {
                     toaster.show(warnings.joinToString("; "), type = ToastType.Warning)
                 }
                 toaster.show(
-                    context.getString(R.string.backup_page_restore_success),
+                    resources.getString(R.string.backup_page_restore_success),
                     type = ToastType.Success,
                 )
                 showBackupFiles = false
@@ -152,7 +152,7 @@ fun WebDavTab(vm: BackupVM) {
             } catch (error: Throwable) {
                 error.printStackTrace()
                 toaster.show(
-                    context.getString(R.string.backup_page_restore_failed, error.message ?: ""),
+                    resources.getString(R.string.backup_page_restore_failed, error.message ?: ""),
                     type = ToastType.Error,
                 )
             } finally {
@@ -361,13 +361,13 @@ fun WebDavTab(vm: BackupVM) {
                         try {
                             vm.testWebDav()
                             toaster.show(
-                                context.getString(R.string.backup_page_connection_success),
+                                resources.getString(R.string.backup_page_connection_success),
                                 type = ToastType.Success
                             )
                         } catch (e: Exception) {
                             e.printStackTrace()
                             toaster.show(
-                                context.getString(
+                                resources.getString(
                                     R.string.backup_page_connection_failed,
                                     e.message ?: ""
                                 ),
@@ -445,14 +445,14 @@ fun WebDavTab(vm: BackupVM) {
                                         runCatching {
                                             vm.deleteWebDavBackupFile(item)
                                             toaster.show(
-                                                context.getString(R.string.backup_page_delete_success),
+                                                resources.getString(R.string.backup_page_delete_success),
                                                 type = ToastType.Success
                                             )
                                             vm.loadBackupFileItems()
                                         }.onFailure { err ->
                                             err.printStackTrace()
                                             toaster.show(
-                                                context.getString(
+                                                resources.getString(
                                                     R.string.backup_page_delete_failed,
                                                     err.message ?: ""
                                                 ),

@@ -36,6 +36,7 @@ internal fun mergeConversationForRegularUpdate(
     folderId = existing.folderId.ifEmpty { null }?.let(Uuid::parse),
     conversationNumber = existing.conversationNumber,
     workspaceCwd = existing.workspaceCwd.ifEmpty { null },
+    chatModelId = existing.chatModelId?.let(Uuid::parse),
 )
 
 /** Shared by checkpoints and their NonCancellable compensation within one generation. */
@@ -606,6 +607,7 @@ class ConversationRepository(
                 conversation.summarySourceConversationIds.map { it.toString() }
             ),
             summaryContext = conversation.summaryContext,
+            chatModelId = conversation.chatModelId?.toString(),
         )
     }
 
@@ -635,6 +637,7 @@ class ConversationRepository(
                     .mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
             }.getOrDefault(emptyList()),
             summaryContext = conversationEntity.summaryContext,
+            chatModelId = conversationEntity.chatModelId?.let(Uuid::parse),
         )
     }
 
@@ -677,6 +680,22 @@ class ConversationRepository(
             messageNodes = emptyList(),
             folderId = entity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
         )
+    }
+
+    internal suspend fun updateConversationChatModel(conversation: Conversation): Long {
+        val modelId = requireNotNull(conversation.chatModelId)
+        val existing = conversationDAO.getConversationById(conversation.id.toString())
+        return if (existing == null) {
+            check(conversation.newConversation && conversation.conversationNumber == 0L) {
+                "Conversation no longer exists"
+            }
+            insertConversation(conversation).conversationNumber
+        } else {
+            check(conversationDAO.updateChatModel(
+                conversation.id.toString(), conversation.assistantId.toString(), modelId.toString(),
+            ) == 1) { "Conversation owner changed while selecting model" }
+            existing.conversationNumber
+        }
     }
 
     suspend fun updateConversationWorkspaceCwd(conversationId: Uuid, workspaceCwd: String?) {

@@ -166,7 +166,7 @@ fun parseConversationNumberSelection(
 
     buildSet {
         tokens.forEach { token ->
-            val rangeParts = token.split('-', limit = 2).map { it.trim() }
+            val rangeParts = token.replace('–', '-').split('-', limit = 2).map { it.trim() }
             when (rangeParts.size) {
                 1 -> add(rangeParts[0].toLong().also { require(it > 0) })
                 2 -> {

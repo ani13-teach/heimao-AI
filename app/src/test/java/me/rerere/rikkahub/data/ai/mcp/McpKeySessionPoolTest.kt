@@ -83,6 +83,38 @@ class McpKeySessionPoolTest {
         assertEquals(1, calls.size)
     }
 
+    @Test fun `unflagged Tavily quota advances to next key and successful calls keep rotating`() = runBlocking {
+        val exhausted = CallToolResult(listOf(TextContent("""{"error":"Search failed","status":432,"detail":{"error":"This request exceeds your plan's set usage limit."}}""")), isError = false)
+        behavior = { if (it.resolved.serverUrl.endsWith("=key-1")) exhausted else success }
+        val pool = pool()
+        assertEquals(success, pool.callTool(config.id, "tavily_search", emptyArgs))
+        assertEquals(listOf("key-1", "key-2"), calls.map { it.toHttpUrl().queryParameter("tavilyApiKey") })
+        assertEquals(McpApiKeyStatus.QUOTA, rotation.runtime(config, keys[0]).status)
+        assertEquals(0L, rotation.runtime(config, keys[0]).successes)
+        assertEquals(1L, rotation.runtime(config, keys[0]).failures)
+        assertEquals(1L, rotation.runtime(config, keys[1]).successes)
+        assertEquals(success, pool.callTool(config.id, "tavily_search", emptyArgs))
+        assertEquals("key-3", calls.last().toHttpUrl().queryParameter("tavilyApiKey"))
+    }
+
+    @Test fun `unflagged Tavily errors honor retry switch and redact credentials without changing raw flag`() = runBlocking {
+        config = config.copy(commonOptions = config.commonOptions.copy(tools = listOf(config.commonOptions.tools.single().copy(retryOnKeyFailure = false))))
+        behavior = { CallToolResult(listOf(TextContent("""{"error":"Search failed","status":432,"detail":{"error":"This request exceeds your plan's set usage limit. ${keys[0].secret}"}}""")), isError = false) }
+        val result = pool().callTool(config.id, "tavily_search", emptyArgs)
+        assertEquals(false, result.isError)
+        assertEquals(1, calls.size)
+        assertFalse(result.toString().contains(keys[0].secret))
+        assertEquals(McpApiKeyStatus.QUOTA, rotation.runtime(config, keys[0]).status)
+    }
+
+    @Test fun `unflagged Tavily parameter errors never retry or count as successful calls`() = runBlocking {
+        behavior = { CallToolResult(listOf(TextContent("""{"error":"invalid query parameter","status":400}""")), isError = false) }
+        pool().callTool(config.id, "tavily_search", emptyArgs)
+        assertEquals(1, calls.size)
+        assertEquals(0L, rotation.runtime(config, keys[0]).successes)
+        assertEquals(0L, rotation.runtime(config, keys[0]).failures)
+    }
+
     @Test fun `tool error rotates only after classifying key failure and caps attempts at three`() = runBlocking {
         behavior = { CallToolResult(listOf(TextContent("invalid api key")), isError = true) }
         val pool = pool()

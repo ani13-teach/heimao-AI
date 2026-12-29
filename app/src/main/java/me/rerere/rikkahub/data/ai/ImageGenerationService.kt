@@ -14,7 +14,7 @@ import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.rikkahub.data.ai.tools.ChatImageRequest
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.findProviderForRequest
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
 import java.io.File
@@ -41,7 +41,7 @@ class ImageGenerationService(
         val model = settings.findModelById(Uuid.parse(request.modelId))
             ?: error("请先在模型配置页选择生图模型")
         require(model.type == ModelType.IMAGE) { "请选择图片类型的生图模型" }
-        val provider = model.findProvider(settings.providers) ?: error("生图模型所属供应商不存在，请重新选择模型")
+        val provider = model.findProviderForRequest(settings.providers) ?: error("生图模型所属供应商不存在，请重新选择模型")
         require(provider is ProviderSetting.OpenAI) { "当前图片接口仅支持 OpenAI 兼容供应商，请在模型配置页重新选择" }
         require(referencePaths.isEmpty() || model.imageEditSupported) { "所选生图模型未启用参考图修改，请更换模型或修改模型能力设置" }
         require(referencePaths.size <= 1 || model.imageMultipleReferencesSupported) { "所选生图模型只支持一张参考图，请减少参考图或更换模型" }

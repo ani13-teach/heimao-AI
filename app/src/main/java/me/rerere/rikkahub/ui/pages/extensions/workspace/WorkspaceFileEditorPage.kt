@@ -32,6 +32,9 @@ import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.DiffView
+import me.rerere.rikkahub.ui.components.webview.WEB_VIEW_BASE_URL
+import me.rerere.rikkahub.ui.components.webview.WebView
+import me.rerere.rikkahub.ui.components.webview.rememberWebViewState
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.generateUnifiedDiff
@@ -51,7 +54,7 @@ fun WorkspaceFileEditorPage(id: String, area: WorkspaceStorageArea, path: String
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var leaveDialog by remember { mutableStateOf(false) }
-    var preview by rememberSaveable { mutableStateOf(path.substringAfterLast('.').lowercase() in setOf("md", "markdown", "csv", "tsv")) }
+    var preview by rememberSaveable { mutableStateOf(path.substringAfterLast('.').lowercase() in setOf("md", "markdown", "csv", "tsv", "html", "htm")) }
     var search by rememberSaveable { mutableStateOf("") }
     var exportBusy by remember { mutableStateOf(false) }
     val extension = path.substringAfterLast('.').lowercase()
@@ -62,8 +65,10 @@ fun WorkspaceFileEditorPage(id: String, area: WorkspaceStorageArea, path: String
         if (uri != null) scope.launch {
             exportBusy = true
             try {
-                val output = withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri) } ?: error("无法写入所选位置")
-                output.use { repository.exportFile(id, area, path, it) }
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri) ?: error("无法写入所选位置")
+                    output.use { repository.exportFile(id, area, path, it) }
+                }
             } catch (error: kotlinx.coroutines.CancellationException) { throw error }
             catch (error: Exception) { vm.reportError(error.message ?: "导出失败") }
             finally { exportBusy = false }
@@ -118,7 +123,7 @@ fun WorkspaceFileEditorPage(id: String, area: WorkspaceStorageArea, path: String
                 FilterChip(selected = !preview, onClick = { preview = false }, label = { Text(if (canEdit) "编辑" else "原文") })
                 if (state.paged) Text("第 ${state.previousOffsets.size + 1} 页", Modifier.padding(12.dp), style = MaterialTheme.typography.labelMedium)
             }
-            if (!preview || extension !in setOf("md", "markdown", "csv", "tsv")) {
+            if (!preview || extension !in setOf("md", "markdown", "csv", "tsv", "html", "htm")) {
                 OutlinedTextField(search, { search = it }, placeholder = { Text(if (state.paged) "查找本页" else "查找内容") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     supportingText = if (search.isNotBlank()) ({ Text("${Regex(Regex.escape(search), RegexOption.IGNORE_CASE).findAll(state.text).count()} 处匹配") }) else null)
@@ -141,6 +146,21 @@ fun WorkspaceFileEditorPage(id: String, area: WorkspaceStorageArea, path: String
                             }
                         }
                     }
+                }
+                preview && extension in setOf("html", "htm") -> {
+                    val webViewState = rememberWebViewState(
+                        data = state.text,
+                        baseUrl = WEB_VIEW_BASE_URL,
+                        mimeType = "text/html",
+                        encoding = "UTF-8",
+                        settings = {
+                            javaScriptEnabled = false
+                            blockNetworkLoads = true
+                            allowFileAccess = false
+                            allowContentAccess = false
+                        },
+                    ).apply { javaScriptEnabled = false }
+                    WebView(webViewState, Modifier.weight(1f).fillMaxWidth())
                 }
                 preview -> {
                     val lines = remember(state.text, search) { state.text.lineSequence().withIndex().filter { search.isBlank() || it.value.contains(search, true) }.toList() }

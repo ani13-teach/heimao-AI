@@ -15,12 +15,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -264,13 +266,13 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
 
             item {
                 var maxAttempts by remember(settings.autoRetryMaxAttempts) {
-                    mutableStateOf(settings.autoRetryMaxAttempts)
+                    mutableIntStateOf(settings.autoRetryMaxAttempts)
                 }
                 var intervalSeconds by remember(settings.autoRetryIntervalSeconds) {
-                    mutableStateOf(settings.autoRetryIntervalSeconds)
+                    mutableIntStateOf(settings.autoRetryIntervalSeconds)
                 }
                 var maxDurationMinutes by remember(settings.autoRetryMaxDurationMinutes) {
-                    mutableStateOf(settings.autoRetryMaxDurationMinutes)
+                    mutableIntStateOf(settings.autoRetryMaxDurationMinutes)
                 }
                 CardGroup(
                     modifier = Modifier.padding(horizontal = 8.dp),
@@ -333,8 +335,7 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                                         modifier = Modifier.weight(1f)
                                     )
                                     Text(
-                                        text = stringResource(
-                                            R.string.setting_display_page_auto_retry_max_attempts_value,
+                                        text = pluralStringResource(R.plurals.setting_display_page_auto_retry_max_attempts_value, maxAttempts,
                                             maxAttempts,
                                         )
                                     )

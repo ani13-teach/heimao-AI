@@ -46,6 +46,7 @@ import me.rerere.rikkahub.data.datastore.AggregateModel
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.isProviderArchived
 import me.rerere.rikkahub.data.datastore.validationError
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.theme.CustomColors
@@ -122,7 +123,11 @@ private fun aggregateModelLabel(settings: Settings, id: Uuid): String {
     val model = settings.providers.findModelById(id) ?: return "模型已失效"
     val owner = model.findProvider(settings.providers, checkOverwrite = false)
     val enabled = owner?.enabled == true && model.findProvider(settings.providers)?.enabled == true
-    return "${owner?.name.orEmpty()} / ${model.modelId}" + if (enabled) "" else "（已禁用）"
+    return "${owner?.name.orEmpty()} / ${model.modelId}" + when {
+        model.isProviderArchived(settings.providers) -> "（已归档）"
+        enabled -> ""
+        else -> "（已禁用）"
+    }
 }
 
 @Composable
@@ -168,7 +173,7 @@ private fun AggregateModelEditor(
                     label = { Text("搜索供应商、模型名称或 ID") },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                 )
-                val candidates = settings.providers.filter { it.enabled }.flatMap { provider ->
+                val candidates = settings.providers.filter { it.isAvailable }.flatMap { provider ->
                     provider.models.filter { model ->
                         model.type == ModelType.CHAT && model.findProvider(settings.providers)?.enabled == true &&
                             (adding || model.id !in ids || ids.getOrNull(selection) == model.id) &&

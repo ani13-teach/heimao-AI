@@ -17,18 +17,23 @@ import me.rerere.workspace.WorkspaceStorageArea
 import org.koin.compose.koinInject
 
 @Composable
-internal fun rememberAppUriHandler(workspaceId: String? = null): UriHandler {
+internal fun rememberAppUriHandler(
+    workspaceId: String? = null,
+    workspaceCwd: String? = null,
+    onWorkspaceDownload: ((String) -> Unit)? = null,
+): UriHandler {
     val delegate = LocalUriHandler.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = if (workspaceId != null) koinInject<WorkspaceRepository>() else null
     val nav = if (workspaceId != null) LocalNavController.current else null
-    return remember(delegate, context, scope, repository, nav, workspaceId) {
+    return remember(delegate, context, scope, repository, nav, workspaceId, workspaceCwd, onWorkspaceDownload) {
         val showError: (String) -> Unit = { message ->
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
         SafeUriHandler(
             delegate = delegate,
+            onWorkspaceDownload = if (workspaceId != null) onWorkspaceDownload else null,
             onWorkspaceLink = if (workspaceId != null && repository != null && nav != null) {
                 { path ->
                     scope.launch {
@@ -47,6 +52,7 @@ internal fun rememberAppUriHandler(workspaceId: String? = null): UriHandler {
                 }
             } else null,
             onError = showError,
+            workspaceCwd = workspaceCwd,
         )
     }
 }

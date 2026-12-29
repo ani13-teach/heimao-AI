@@ -147,14 +147,14 @@ internal class McpKeySessionPool(
                                 if (toolName != null) {
                                     submitted = true
                                     result = client.callTool(toolName, args)
-                                    retryFailure = classifyMcpKeyFailure(requireNotNull(result), now())
+                                    retryFailure = classifyMcpKeyFailure(requireNotNull(result), now(), toolName)
                                 }
                             }
                             if (retryFailure == null) {
                                 // 普通参数/业务错误不改变密钥的可用状态或成功次数。
-                                recordIfCurrent(config, key, countCall = toolName != null && result?.isError != true)
+                                recordIfCurrent(config, key, countCall = toolName != null && result?.let { !isMcpToolError(it, toolName) } == true)
                                 if (currentConfig(serverId) != null) updateStatus(serverId, McpStatus.Connected)
-                                return@withPermit result?.let { sanitizeResult(config, it) }
+                                return@withPermit result?.let { sanitizeResult(config, it, toolName.orEmpty()) }
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -170,7 +170,7 @@ internal class McpKeySessionPool(
                         recordIfCurrent(config, key, failure, countCall = toolName != null)
                         lastMessage = "${key.name.ifBlank { "密钥" }}：${failure.message}"
                         if (submitted && !retryTool) {
-                            return@withPermit result?.let { sanitizeResult(config, it) }
+                            return@withPermit result?.let { sanitizeResult(config, it, toolName.orEmpty()) }
                                 ?: throw McpClientUnavailableException(lastMessage)
                         }
                     }
@@ -263,8 +263,8 @@ internal fun validateTools(config: McpServerConfig, tools: List<Tool>) {
         stored.any { it.inputSchema != null && it.inputSchema != discovered[it.name] }) throw McpIncompatibleToolsException()
 }
 
-private fun sanitizeResult(config: McpServerConfig, result: CallToolResult): CallToolResult {
-    if (result.isError != true) return result
+private fun sanitizeResult(config: McpServerConfig, result: CallToolResult, toolName: String): CallToolResult {
+    if (!isMcpToolError(result, toolName)) return result
     fun sanitizeJson(value: JsonElement): JsonElement = when (value) {
         is JsonObject -> JsonObject(value.mapValues { sanitizeJson(it.value) })
         is JsonArray -> JsonArray(value.map { sanitizeJson(it) })

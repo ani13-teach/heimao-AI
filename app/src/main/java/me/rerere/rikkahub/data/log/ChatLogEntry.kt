@@ -129,6 +129,7 @@ sealed interface ChatLogEntry {
         /** 上游返回的报错码，拿不到时为 null。 */
         val upstreamCode: String? = null,
         val input: ToolCallInput? = null,
+        val mcpResult: McpResultDiagnostic? = null,
     ) : ChatLogEntry
 
     /** 一次记忆工具（memory_tool / memory_read / memory_write / memory_consolidate）调用失败。 */

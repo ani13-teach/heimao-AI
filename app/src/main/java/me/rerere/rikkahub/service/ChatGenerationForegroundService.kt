@@ -75,9 +75,9 @@ class ChatGenerationForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_ACQUIRE -> acquire(intent)
-            ACTION_RELEASE -> release(intent)
-            else -> stopService()
+            ACTION_ACQUIRE -> acquire(intent, startId)
+            ACTION_RELEASE -> release(intent, startId)
+            else -> stopSelf(startId)
         }
         return START_NOT_STICKY
     }
@@ -93,29 +93,29 @@ class ChatGenerationForegroundService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.e(TAG, "Foreground service timed out (type=$fgsType)")
-        activeGenerations.values
+        val conversationIds = activeGenerations.values
             .mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
             .distinct()
-            .forEach { conversationId ->
-                appScope.launch {
-                    chatService.stopGeneration(conversationId)
-                }
-            }
-        // 系统给的前台服务超时宽限只有几秒，必须先停掉，否则会抛 RemoteServiceException。
         stopService()
+        conversationIds.forEach { conversationId ->
+            appScope.launch {
+                runCatching { chatService.stopGeneration(conversationId) }
+                    .onFailure { Log.e(TAG, "Failed to stop timed-out generation", it) }
+            }
+        }
     }
 
-    private fun acquire(intent: Intent) {
-        val generationId = intent.getStringExtra(EXTRA_GENERATION_ID) ?: return stopService()
-        val conversationId = intent.getStringExtra(EXTRA_CONVERSATION_ID) ?: return stopService()
+    private fun acquire(intent: Intent, startId: Int) {
+        val generationId = intent.getStringExtra(EXTRA_GENERATION_ID) ?: return stopSelf(startId)
+        val conversationId = intent.getStringExtra(EXTRA_CONVERSATION_ID) ?: return stopSelf(startId)
         activeGenerations[generationId] = conversationId
         updateForegroundNotification(conversationId)
     }
 
-    private fun release(intent: Intent) {
+    private fun release(intent: Intent, startId: Int) {
         intent.getStringExtra(EXTRA_GENERATION_ID)?.let(activeGenerations::remove)
         if (activeGenerations.isEmpty()) {
-            stopService()
+            stopSelf(startId)
         } else {
             updateForegroundNotification(activeGenerations.values.last())
         }

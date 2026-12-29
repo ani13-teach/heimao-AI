@@ -70,6 +70,7 @@ import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.redactWorkspaceUrl
 import me.rerere.rikkahub.utils.toLocalDateTime
 import me.rerere.rikkahub.data.repository.WorkspaceStorageUsage
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.nav.BackButton
@@ -118,7 +119,7 @@ fun WorkspaceDetailPage(id: String, initialPath: String = "", conversationId: St
     ) { uri ->
         if (uri != null) vm.importDirectory(context.contentResolver, uri)
     }
-    var pendingExport by rememberSaveable(id) { mutableStateOf<ArrayList<String>?>(null) }
+    var pendingExport by rememberSaveable(id) { mutableStateOf<List<String>?>(null) }
     fun completeExport(uri: android.net.Uri?, zip: Boolean) {
         val request = pendingExport.also { pendingExport = null } ?: return
         if (uri != null) {
@@ -265,7 +266,7 @@ fun WorkspaceDetailPage(id: String, initialPath: String = "", conversationId: St
                     onExport = { entries ->
                         if (entries.isNotEmpty() && pendingExport == null) {
                             val single = entries.singleOrNull()
-                            pendingExport = arrayListOf(state.area.name).apply { addAll(entries.map { it.path }) }
+                            pendingExport = listOf(state.area.name) + entries.map { it.path }
                             try {
                                 if (single != null && !single.isDirectory) {
                                     exportLauncher.launch(single.name)
@@ -404,8 +405,9 @@ private fun WorkspaceStorageCard(stats: WorkspaceStorageUsage?) {
                 )
                 WorkspaceInfoRow(
                     stringResource(R.string.workspace_detail_storage_shell_timeout),
-                    stringResource(
-                        R.string.workspace_detail_storage_seconds,
+                    pluralStringResource(
+                        R.plurals.workspace_detail_storage_seconds,
+                        TimeUnit.MILLISECONDS.toSeconds(me.rerere.workspace.WorkspaceManager.MAX_COMMAND_TIMEOUT_MS).toInt(),
                         TimeUnit.MILLISECONDS.toSeconds(me.rerere.workspace.WorkspaceManager.MAX_COMMAND_TIMEOUT_MS),
                     ),
                 )
@@ -523,7 +525,12 @@ private fun RootfsProgress(progress: RootfsInstallProgress) {
 
                 RootfsInstallStage.EXTRACTING -> {
                     val entry = progress.currentEntry?.let { " · $it" }.orEmpty()
-                    stringResource(R.string.workspace_detail_extracting, progress.entriesExtracted, entry)
+                    pluralStringResource(
+                        R.plurals.workspace_detail_extracting,
+                        progress.entriesExtracted,
+                        progress.entriesExtracted,
+                        entry,
+                    )
                 }
 
                 RootfsInstallStage.INSTALLED -> stringResource(R.string.workspace_detail_install_complete)

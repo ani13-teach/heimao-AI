@@ -17,9 +17,9 @@ class RoomSchema32Test {
         assertEquals(listOf("ConversationEntity"), current.tables.single { it.name == "context_block" }.foreignKeys.map { it.table })
     }
 
-    @Test fun manifestAccepts31And32AndRejectsOtherVersions() {
-        listOf(31, 32).forEach { WorkspaceArchiveManifest(createdAt = 1, databaseVersion = it).validate() }
-        listOf(30, 33).forEach { version ->
+    @Test fun manifestAcceptsSupportedVersionsAndRejectsOtherVersions() {
+        listOf(31, 32, 33).forEach { WorkspaceArchiveManifest(createdAt = 1, databaseVersion = it).validate() }
+        listOf(30, 34).forEach { version ->
             assertTrue(runCatching { WorkspaceArchiveManifest(createdAt = 1, databaseVersion = version).validate() }.isFailure)
         }
     }

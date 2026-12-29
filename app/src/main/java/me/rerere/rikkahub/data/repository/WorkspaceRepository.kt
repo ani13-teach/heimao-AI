@@ -489,8 +489,8 @@ class WorkspaceRepository(
         id: String, area: WorkspaceStorageArea, path: String, offset: Int,
         query: String, sort: me.rerere.workspace.WorkspaceFileSort,
     ) = withStorageAreaLock(id, area, readOnly = true) {
-        withContext(Dispatchers.IO) {
-            val workspace = dao.getById(id) ?: error("工作区不存在")
+        val workspace = dao.getById(id) ?: error("工作区不存在")
+        runInterruptible(Dispatchers.IO) {
             manager.browserPage(workspace.root, area, path, offset, 100, query, sort)
         }
     }

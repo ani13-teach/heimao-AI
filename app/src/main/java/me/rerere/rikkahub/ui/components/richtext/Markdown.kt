@@ -1116,7 +1116,8 @@ internal fun AnnotatedString.Builder.appendMarkdownNodeContent(
                     appendInlineContent("citation:$linkDest")
                 }
             } else {
-                withLink(LinkAnnotation.Url(linkDest)) {
+                val target = workspaceDownloadLink(linkText, linkDest) ?: linkDest
+                withLink(LinkAnnotation.Url(target)) {
                     withStyle(
                         SpanStyle(
                             color = colorScheme.primary, textDecoration = TextDecoration.Underline
@@ -1141,17 +1142,14 @@ internal fun AnnotatedString.Builder.appendMarkdownNodeContent(
 
         node.type == MarkdownElementTypes.CODE_SPAN -> {
             val code = node.getTextInNode(content).trim('`')
-            withStyle(
-                SpanStyle(
+            appendInlineCode(
+                code = code,
+                style = SpanStyle(
                     fontFamily = JetbrainsMono,
                     fontSize = 0.9.em,
                     color = colorScheme.primary,
-                )
-            ) {
-                append(' ')
-                append(code)
-                append(' ')
-            }
+                ),
+            )
         }
 
         node.type == GFMElementTypes.INLINE_MATH -> {
@@ -1238,6 +1236,15 @@ internal fun AnnotatedString.Builder.appendMarkdownNodeContent(
             }
         }
     }
+}
+
+internal fun workspaceDownloadLink(label: String, destination: String): String? {
+    if (!label.contains("下载")) return null
+    val value = destination.trim()
+    val isWorkspaceFile = value == "/workspace" || value.startsWith("/workspace/") ||
+        value.startsWith("sandbox:/workspace", ignoreCase = true) ||
+        value.startsWith("file:///workspace", ignoreCase = true)
+    return if (isWorkspaceFile) "workspace-download:" + value.substringAfter(':') else null
 }
 
 private fun ASTNode.getTextInNode(text: String): String {

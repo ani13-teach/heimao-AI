@@ -80,10 +80,15 @@ import me.rerere.rikkahub.data.ai.tools.isChatImageTool
 import me.rerere.rikkahub.data.ai.tools.withChatImageTask
 import me.rerere.rikkahub.data.ai.tools.duplicateChatImageTask
 import me.rerere.rikkahub.data.ai.tools.projectChatImageContext
+import me.rerere.rikkahub.data.ai.tools.CHAT_VIDEO_TOOL_NAMES
+import me.rerere.rikkahub.data.ai.tools.ChatVideoReader
+import me.rerere.rikkahub.data.ai.tools.createChatVideoTools
+import me.rerere.rikkahub.data.ai.tools.projectChatVideoContext
+import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.aggregateModel
-import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.findProviderForRequest
 import me.rerere.rikkahub.data.log.ChatLogStore
 import me.rerere.rikkahub.data.log.ToolCallInput
 import me.rerere.rikkahub.data.log.ToolCallInputContext
@@ -177,6 +182,7 @@ class GenerationHandler(
     private val workspaceAccessGate: AssistantWorkspaceAccessGate,
     private val chatLogStore: ChatLogStore,
     private val imageGenerationService: ImageGenerationService,
+    private val filesManager: FilesManager,
 ) {
     /**
      * 解析工具入参。记忆内容是自由文本，模型偶尔会把里面的英文引号原样写进 JSON，
@@ -255,7 +261,7 @@ class GenerationHandler(
         if (aggregate == null && settings.chatFailoverEnabled && settings.chatFallbackModelIds[routePrimary.id].orEmpty().isNotEmpty()) {
             model = chatRouteCooldowns.ordered(routeCandidates, model).firstOrNull() ?: model
         }
-        var provider = model.findProvider(settings.providers) ?: error("Provider not found")
+        var provider = model.findProviderForRequest(settings.providers) ?: error("Provider not found")
         var providerImpl = providerManager.getProviderByType(provider)
 
         val originalMessages = messages
@@ -275,6 +281,10 @@ class GenerationHandler(
             if (assistant.useGlobalMemory) MemoryRepository.GLOBAL_MEMORY_ID else assistant.id.toString()
         }
 
+        val videoReader = ChatVideoReader(
+            context, filesManager, workspaceRepository, workspaceAccessGate, workspaceId,
+            workspaceAssistantId ?: assistant.id.toString(), workspaceConversationId ?: sourceConversation.id.toString(),
+        )
         var toolsForValidation: List<Tool> = emptyList()
         fun inputTrace(call: UIMessagePart.Tool, stage: ToolFailureStage) = ToolCallInput(
             rawInput = call.input,
@@ -342,7 +352,14 @@ class GenerationHandler(
                     }
                     addAll(memoryTools)
                 }
-                addAll(tools.filterNot { it.name in protectedNames || it.name in CHAT_IMAGE_TOOL_NAMES })
+                addAll(tools.filterNot { it.name in protectedNames || it.name in CHAT_IMAGE_TOOL_NAMES || it.name in CHAT_VIDEO_TOOL_NAMES })
+                addAll(createChatVideoTools(
+                    messages = {
+                        generationContextConversation(sourceConversation, originalMessages.size, messages, responseNodeIds).currentMessages
+                    },
+                    supportsImages = me.rerere.ai.provider.Modality.IMAGE in model.inputModalities,
+                    read = videoReader::read,
+                ))
                 addAll(createChatImageTools(
                     enabled = assistant.enableChatImages,
                     modelId = settings.imageGenerationModelId.toString(),
@@ -385,7 +402,7 @@ class GenerationHandler(
                 suspend fun generateForModel(candidate: Model) {
                     if (aggregate != null) {
                         model = candidate
-                        provider = candidate.findProvider(settings.providers) ?: error("Provider not found")
+                        provider = candidate.findProviderForRequest(settings.providers) ?: error("Provider not found")
                         providerImpl = providerManager.getProviderByType(provider)
                         toolsInternal = buildTools()
                         toolsForValidation = toolsInternal
@@ -449,7 +466,7 @@ class GenerationHandler(
                         outputAlreadyStarted = aggregateLocked || messages.hasGeneratedContentSince(originalMessages),
                         onRouteSelected = { selected ->
                             model = selected
-                            provider = selected.findProvider(settings.providers) ?: error("Provider not found")
+                            provider = selected.findProviderForRequest(settings.providers) ?: error("Provider not found")
                             providerImpl = providerManager.getProviderByType(provider)
                         },
                         tools = toolsInternal,
@@ -470,11 +487,11 @@ class GenerationHandler(
                             candidates = if (aggregateLocked) listOf(model) else aggregateAttempts,
                             skipped = aggregatePlan!!.skipped,
                             outputStarted = { aggregateOutputStarted },
-                            label = { candidate -> "${candidate.findProvider(settings.providers)?.name} / ${candidate.modelId}" },
+                            label = { candidate -> "${candidate.findProviderForRequest(settings.providers)?.name} / ${candidate.modelId}" },
                         ) { candidate ->
                             messages = stepBaseline
                             val index = aggregate.modelIds.indexOf(candidate.id) + 1
-                            processingStatus.value = "正在尝试第 $index 个模型：${candidate.findProvider(settings.providers)?.name} / ${candidate.modelId}"
+                            processingStatus.value = "正在尝试第 $index 个模型：${candidate.findProviderForRequest(settings.providers)?.name} / ${candidate.modelId}"
                             try { generateForModel(candidate) } finally { processingStatus.value = null }
                         }
                         aggregateLocked = true
@@ -858,7 +875,7 @@ class GenerationHandler(
                     "本地摘要预算无法容纳提示词、来源内容与预留输出，请提高自动压缩触发长度"
                 }
                 runWithModelFallback(candidates) { compressionModel ->
-                    val compressionProvider = compressionModel.findProvider(settings.providers)
+                    val compressionProvider = compressionModel.findProviderForRequest(settings.providers)
                         ?: error("压缩模型的供应商不可用")
                     val handler = providerManager.getProviderByType(compressionProvider)
                     val summarySessionKey = conversationSessionId(conversation.assistantId.toString(), conversation.id.toString()) + ":summary"
@@ -974,7 +991,8 @@ class GenerationHandler(
                 add(UIMessage.system(prompt = stableSystemPrompt).copy(isSynthetic = true))
                 addAll(timeline?.messages ?: messages)
             }, safeBlocks) { projected ->
-                val timelineMessages = timeline?.let { projectMemoryTimeline(projected, it) } ?: projected
+                val videoMessages = projectChatVideoContext(projected, enabled = tools.any { it.name == "read_video" })
+                val timelineMessages = timeline?.let { projectMemoryTimeline(videoMessages, it) } ?: videoMessages
                 val requestMessages = if (aggregateRequest) aggregateRequestMessages(timelineMessages, model.id) else timelineMessages
                 val contextMessages = projectChatImageContext(projectWebSearchContent(
                     requestMessages.map { it.withoutCodemodeTrace() },
@@ -1081,7 +1099,7 @@ class GenerationHandler(
         suspend fun request(candidate: Model): List<UIMessage> {
             onRouteSelected(candidate)
             val actualProvider = if (failoverActive) {
-                (candidate.findProvider(settings.providers) ?: error("Provider not found")).forChatSession(cacheSessionKey)
+                (candidate.findProviderForRequest(settings.providers) ?: error("Provider not found")).forChatSession(cacheSessionKey)
             } else provider
             val actualImpl = if (failoverActive) providerManager.getProviderByType(actualProvider) else providerImpl
             var actualSnapshot: PromptCacheSnapshot? = null
@@ -1156,7 +1174,7 @@ class GenerationHandler(
                 budget = checkNotNull(budget), cooldowns = chatRouteCooldowns,
                 outputStarted = { outputStarted },
                 attempt = { candidate ->
-                    val owner = candidate.findProvider(settings.providers) ?: error("Provider not found")
+                    val owner = candidate.findProviderForRequest(settings.providers) ?: error("Provider not found")
                     processingStatus.value = "正在连接 ${owner.name}"
                     try { request(candidate) } finally { processingStatus.value = null }
                 },
@@ -1247,7 +1265,7 @@ class GenerationHandler(
                 Log.w(TAG, "translateText: ${failed.modelId} failed", error)
             },
         ) { model ->
-            val provider = model.findProvider(settings.providers)
+            val provider = model.findProviderForRequest(settings.providers)
                 ?: return@runWithModelFallback null
             val providerHandler = providerManager.getProviderByType(provider)
             // 换候选前先清掉上一个留下的半截译文，不让新旧内容接在一起

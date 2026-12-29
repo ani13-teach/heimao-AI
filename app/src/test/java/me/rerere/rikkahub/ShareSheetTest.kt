@@ -1,6 +1,5 @@
 package me.rerere.rikkahub
 
-import me.rerere.ai.provider.BalanceOption
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.ui.components.ui.decodeProviderSetting
@@ -8,6 +7,7 @@ import me.rerere.rikkahub.ui.components.ui.encodeForShare
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.io.encoding.Base64
 import kotlin.uuid.Uuid
 
 class ShareSheetTest {
@@ -27,8 +27,7 @@ class ShareSheetTest {
             apiKey = "sk-test-key",
             baseUrl = "https://api.openai.com/v1",
             chatCompletionsPath = "/chat/completions",
-            useResponseApi = false,
-            balanceOption = BalanceOption(enabled = false)
+            useResponseApi = false
         )
 
         val encoded = original.encodeForShare()
@@ -91,27 +90,32 @@ class ShareSheetTest {
     }
 
     @Test
-    fun `decode should handle balance option`() {
-        val original = ProviderSetting.OpenAI(
-            id = Uuid.random(),
-            enabled = true,
-            name = "Test with Balance",
-            models = emptyList(),
-            apiKey = "test-key",
-            baseUrl = "https://api.test.com",
-            balanceOption = BalanceOption(
-                enabled = true,
-                apiPath = "/custom/credits",
-                resultPath = "data.balance"
-            )
-        )
+    fun `decode should ignore removed balance option in legacy shares`() {
+        val originalId = Uuid.random()
+        val legacyJson = """
+            {
+                "type": "openai",
+                "id": "$originalId",
+                "enabled": true,
+                "name": "Legacy Provider",
+                "apiKey": "test-key",
+                "baseUrl": "https://api.test.com",
+                "balanceOption": {
+                    "enabled": true,
+                    "apiPath": "/custom/credits",
+                    "resultPath": "data.balance"
+                }
+            }
+        """.trimIndent()
+        val encoded = "ai-provider:v1:" + Base64.encode(legacyJson.encodeToByteArray())
 
-        val encoded = original.encodeForShare()
         val decoded = decodeProviderSetting(encoded) as ProviderSetting.OpenAI
 
-        assertEquals(true, decoded.balanceOption.enabled)
-        assertEquals("/custom/credits", decoded.balanceOption.apiPath)
-        assertEquals("data.balance", decoded.balanceOption.resultPath)
+        assertEquals(originalId, decoded.id)
+        assertEquals("Legacy Provider", decoded.name)
+        assertEquals("test-key", decoded.apiKey)
+        assertEquals("https://api.test.com", decoded.baseUrl)
+        assertEquals(true, decoded.enabled)
     }
 
     @Test(expected = IllegalArgumentException::class)

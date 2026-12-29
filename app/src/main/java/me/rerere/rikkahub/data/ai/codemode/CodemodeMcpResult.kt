@@ -4,6 +4,7 @@ import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import kotlinx.serialization.json.*
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.mcp.tavilyToolError
 
 /** Structured MCP values reach the script directly; failures reject instead of becoming data. */
 internal fun codemodeMcpText(result: CallToolResult, toolName: String): List<UIMessagePart>? {
@@ -12,21 +13,36 @@ internal fun codemodeMcpText(result: CallToolResult, toolName: String): List<UIM
             .ifBlank { result.structuredContent?.toString() ?: "MCP tool returned isError=true" }
         error("MCP tool failed: ${message.take(8192)}")
     }
+    tavilyToolError(result, toolName)?.let { error(it.message) }
     val value = if (toolName == "tavily_search") tavilySearchValue(result) else result.structuredContent
     return value?.let { listOf(UIMessagePart.Text(it.toString())) }
 }
 
 private fun tavilySearchValue(result: CallToolResult): JsonObject {
-    fun JsonObject.hasResults() = this["results"] is JsonArray && (this["error"] ?: JsonNull) == JsonNull
-    result.structuredContent?.takeIf { it.hasResults() }?.let { return it }
+    val issues = mutableListOf<String>()
+    fun JsonObject.accepted(source: String): Boolean {
+        val issue = when {
+            (this["error"] ?: JsonNull) != JsonNull -> "error is non-null"
+            this["results"] == null -> "results is missing"
+            this["results"] !is JsonArray -> "results is not an array"
+            else -> return true
+        }
+        issues += "$source: $issue"
+        return false
+    }
+    result.structuredContent?.takeIf { it.accepted("structuredContent") }?.let { return it }
     val raw = (result.content.singleOrNull() as? TextContent)?.text
     if (raw != null) {
         require(raw.length <= CODEMODE_MAX_RESULT_CHARS) { "tavily_search result exceeds 4 Mi characters" }
-        val json = runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject
-        json?.takeIf { it.hasResults() }?.let { return it }
+        val json = runCatching { Json.parseToJsonElement(raw) }.getOrNull()
+        (json as? JsonObject)?.takeIf { it.accepted("JSON text") }?.let { return it }
         parseTavilySearchText(raw)?.let { return it }
+        issues += if (json != null && json !is JsonObject) "text JSON is not an object"
+            else "text does not match Tavily's Detailed Results format"
+    } else {
+        issues += "expected one TextContent block, received ${result.content.size} content blocks"
     }
-    error("tavily_search returned an unsupported result format; expected a results array or Tavily's Detailed Results text")
+    error("tavily_search returned an unsupported result format; expected a results array or Tavily's Detailed Results text; ${issues.joinToString("; ")}")
 }
 
 private const val TAVILY_RESULTS_HEADER = "Detailed Results:"

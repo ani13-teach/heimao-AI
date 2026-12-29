@@ -16,6 +16,19 @@ import org.junit.Test
 class ChatMarkdownFlavourDescriptorTest {
     private val flavour = ChatMarkdownFlavourDescriptor()
 
+    @Test
+    fun `download label converts workspace sandbox link to app download route`() {
+        assertEquals(
+            "workspace-download:/workspace/docs/result.pptx",
+            workspaceDownloadLink("下载《结果.pptx》", "sandbox:/workspace/docs/result.pptx")
+        )
+    }
+
+    @Test
+    fun `ordinary file link keeps workspace navigation behavior`() {
+        assertEquals(null, workspaceDownloadLink("打开文件", "sandbox:/workspace/docs/result.pptx"))
+    }
+
     private fun tree(content: String): ASTNode = MarkdownParser(flavour).buildMarkdownTreeFromString(content)
 
     private fun ASTNode.descendants(): List<ASTNode> = listOf(this) + children.flatMap { it.descendants() }

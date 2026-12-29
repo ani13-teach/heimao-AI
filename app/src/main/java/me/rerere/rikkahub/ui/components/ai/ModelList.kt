@@ -83,6 +83,7 @@ import me.rerere.rikkahub.data.datastore.AGGREGATE_PROVIDER_ID
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.isProviderArchived
 import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
 import me.rerere.rikkahub.ui.components.ui.Tag
 import me.rerere.rikkahub.ui.components.ui.TagType
@@ -119,7 +120,7 @@ class ModelListState internal constructor(
 
     val filteredProviders: List<ProviderSetting>
         get() = providers.fastFilter { provider ->
-            provider.enabled && provider.models.fastAny { model -> model.type == type }
+            provider.isAvailable && provider.models.fastAny { model -> model.type == type }
         }
 
     fun open() {
@@ -201,7 +202,8 @@ fun ModelSelector(
                     )
                 }
                 Text(
-                    text = model?.displayName ?: stringResource(R.string.model_list_select_model),
+                    text = model?.let { it.displayName + if (it.isProviderArchived(providers)) "（供应商已归档）" else "" }
+                        ?: stringResource(R.string.model_list_select_model),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall
@@ -318,7 +320,7 @@ private fun ColumnScope.ModelList(
     val favoriteProviders = settings.value.providers + providers.filter { it.id == AGGREGATE_PROVIDER_ID }
     val favoriteModels = favoriteOrder.items.mapNotNull { modelId ->
         val model = favoriteProviders.findModelById(modelId) ?: return@mapNotNull null
-        if (model.type != modelType) return@mapNotNull null
+        if (model.type != modelType || model.isProviderArchived(favoriteProviders)) return@mapNotNull null
         val provider = model.findProvider(providers = favoriteProviders, checkOverwrite = false) ?: return@mapNotNull null
         model to provider
     }
@@ -534,14 +536,6 @@ private fun ColumnScope.ModelList(
                 ) {
                     Text(
                         text = providerSetting.name,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-
-                    Spacer(modifier = Modifier.weight(1f))
-
-                    ProviderBalanceText(
-                        providerSetting = providerSetting,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )

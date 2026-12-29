@@ -4,7 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
+
 import android.os.SystemClock
 import android.util.Log
 import me.rerere.rikkahub.RouteActivity
@@ -38,15 +38,11 @@ internal object WorkspaceArchiveRestart {
                 ?: error("AlarmManager is unavailable; cannot relaunch after database restore")
             val triggerAt = SystemClock.elapsedRealtime() + RELAUNCH_DELAY_MILLIS
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    alarmManager.setAndAllowWhileIdle(
-                        AlarmManager.ELAPSED_REALTIME,
-                        triggerAt,
-                        pendingIntent,
-                    )
-                } else {
-                    alarmManager.set(AlarmManager.ELAPSED_REALTIME, triggerAt, pendingIntent)
-                }
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME,
+                    triggerAt,
+                    pendingIntent,
+                )
             } catch (error: SecurityException) {
                 // setAndAllowWhileIdle is normally permitted without exact-alarm access, but a
                 // managed device can still reject it. A non-exact AlarmManager alarm is the safe

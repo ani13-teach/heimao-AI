@@ -22,7 +22,7 @@ import me.rerere.rikkahub.data.ai.runWithModelFallback
 import me.rerere.rikkahub.data.ai.toRetryPolicy
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.findProviderForRequest
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.get
 import java.io.File
@@ -101,7 +101,7 @@ object OcrTransformer : InputMessageTransformer, KoinComponent {
             check(candidate.type == ModelType.CHAT && Modality.IMAGE in candidate.inputModalities) {
                 "OCR model must support image input"
             }
-            val providerSetting = candidate.findProvider(settings.providers)
+            val providerSetting = candidate.findProviderForRequest(settings.providers)
                 ?: return@runWithModelFallback null
             val provider = get<ProviderManager>().getProviderByType(providerSetting)
             val resultMessages = provider.generateTextWithModelTransport(

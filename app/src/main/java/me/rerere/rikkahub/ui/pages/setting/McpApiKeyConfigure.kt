@@ -23,9 +23,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,7 +56,7 @@ import me.rerere.rikkahub.ui.theme.CustomColors
 import org.koin.compose.koinInject
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
+
 
 @Composable
 internal fun McpApiKeySettings(config: McpServerConfig, update: (McpServerConfig) -> Unit, onManage: () -> Unit) {
@@ -205,7 +207,7 @@ internal fun McpApiKeyManagement(config: McpServerConfig, update: (McpServerConf
                         Text(keyStatusLabel(key, status, now), style = MaterialTheme.typography.labelMedium,
                             color = if (status.effectiveStatus(now) in setOf(McpApiKeyStatus.INVALID, McpApiKeyStatus.INCOMPATIBLE)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                         if (status.retryAt > now && status.effectiveStatus(now) in setOf(McpApiKeyStatus.COOLING, McpApiKeyStatus.QUOTA)) {
-                            Text("${SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(status.retryAt))} 后恢复", style = MaterialTheme.typography.bodySmall)
+                            Text("${SimpleDateFormat("HH:mm:ss", LocalConfiguration.current.locales[0]).format(Date(status.retryAt))} 后恢复", style = MaterialTheme.typography.bodySmall)
                         }
                         status.lastError?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         Text("成功 ${status.successes} 次 · 失败 ${status.failures} 次", style = MaterialTheme.typography.bodySmall)
@@ -315,7 +317,7 @@ private fun previewNextKey(config: McpServerConfig, runtime: Map<kotlin.uuid.Uui
 
 @Composable
 private fun keyClock(): Long {
-    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(1_000); now = System.currentTimeMillis() } }
     return now
 }

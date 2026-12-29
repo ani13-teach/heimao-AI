@@ -93,7 +93,7 @@ class WorkspaceDetailVM(
     fun setQuery(query: String) { _state.update { it.copy(query = query, entries = emptyList(), selected = emptySet()) }; refresh() }
     fun setSort(sort: me.rerere.workspace.WorkspaceFileSort) { _state.update { it.copy(sort = sort) }; refresh() }
     fun toggleSelection(entry: WorkspaceFileEntry) {
-        _state.update { it.copy(selected = if (entry.path in it.selected) it.selected - entry.path else it.selected + entry.path) }
+        _state.update { it.copy(selected = toggleWorkspaceSelection(it.selected, entry.path)) }
     }
     fun clearSelection() { _state.update { it.copy(selected = emptySet()) } }
     fun refresh() { loadFiles(false) }
@@ -540,6 +540,10 @@ class WorkspaceDetailVM(
         }
     }
 }
+
+internal fun toggleWorkspaceSelection(selected: Set<String>, path: String): Set<String> =
+    if (path in selected) selected - path
+    else selected.filterNot { it.startsWith("$path/") || path.startsWith("$it/") }.toSet() + path
 
 data class WorkspaceImportFile(val uri: Uri, val name: String)
 

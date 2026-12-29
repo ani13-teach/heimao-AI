@@ -461,6 +461,7 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
                     Migration_29_30,
                     Migration_30_31,
                     Migration_31_32,
+                    Migration_32_33,
                 )
                 .build()
             migrated.openHelper.writableDatabase
@@ -510,6 +511,7 @@ class LegacyDatabaseSchemaUpgradeInstrumentedTest {
                 Migration_29_30,
                 Migration_30_31,
                 Migration_31_32,
+                Migration_32_33,
             )
             .openHelperFactory(
                 RequerySQLiteOpenHelperFactory(

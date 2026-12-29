@@ -22,6 +22,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.workspace.WorkspaceArchiveEncryption
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 
 @Composable
@@ -55,8 +56,7 @@ fun BackupPasswordDialog(
                     label = { Text(stringResource(R.string.backup_page_encryption_password)) },
                     supportingText = {
                         Text(
-                            stringResource(
-                                R.string.backup_page_encryption_password_min_length,
+                            pluralStringResource(R.plurals.backup_page_encryption_password_min_length, WorkspaceArchiveEncryption.MIN_PASSWORD_LENGTH,
                                 WorkspaceArchiveEncryption.MIN_PASSWORD_LENGTH,
                             )
                         )

@@ -13,7 +13,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.utils.base64Encode
@@ -32,7 +31,11 @@ internal fun WorkspaceAskAiDialog(workspaceId: String, conversationId: String?, 
     var task by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(assistants) { if (selected !in assistants.map { it.id }) selected = assistants.firstOrNull()?.id }
+    LaunchedEffect(assistants, settings.assistantId) {
+        if (selected !in assistants.map { it.id }) {
+            selected = assistants.firstOrNull { it.id == settings.assistantId }?.id ?: assistants.firstOrNull()?.id
+        }
+    }
     AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, title = { Text("让 AI 处理文件") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("/workspace/$path", style = MaterialTheme.typography.bodySmall)
@@ -46,19 +49,18 @@ internal fun WorkspaceAskAiDialog(workspaceId: String, conversationId: String?, 
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         } },
-        confirmButton = { TextButton(enabled = !busy && task.isNotBlank() && (conversationId != null || selected != null), onClick = {
+        confirmButton = { TextButton(enabled = !busy && !settings.init && task.isNotBlank() && (conversationId != null || selected != null), onClick = {
             busy = true
             scope.launch {
                 try {
-                    val chatId = if (conversationId != null) {
-                        val chat = repository.getConversationById(Uuid.parse(conversationId)) ?: error("对话已不存在")
-                        check(store.settingsFlow.value.assistants.any { it.id == chat.assistantId && it.workspaceId?.toString() == workspaceId }) { "对话助手的工作区已变化，请返回聊天重新选择" }
-                        chat.id
-                    } else {
-                        val assistantId = selected ?: error("请选择助手")
-                        check(store.settingsFlow.value.assistants.any { it.id == assistantId && it.workspaceId?.toString() == workspaceId }) { "助手的工作区已变化，请重新选择" }
-                        repository.insertConversation(Conversation(assistantId = assistantId, messageNodes = emptyList())).id
-                    }
+                    val chatId = resolveWorkspaceChat(
+                        workspaceId = workspaceId,
+                        conversationId = conversationId,
+                        selectedAssistantId = selected,
+                        assistants = { store.settingsFlow.value.assistants },
+                        findConversation = repository::getConversationById,
+                        insertConversation = repository::insertConversation,
+                    )
                     val prompt = "请处理工作区中的${if (path.isBlank()) "目录" else "文件或目录"} /workspace/$path\n${task.trim()}"
                     nav.clearAndNavigate(Screen.Chat(chatId.toString(), text = prompt.base64Encode()))
                 } catch (failure: kotlinx.coroutines.CancellationException) { throw failure }

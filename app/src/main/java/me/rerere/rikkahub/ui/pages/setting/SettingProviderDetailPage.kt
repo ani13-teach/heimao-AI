@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import android.widget.Toast
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Package01
 import me.rerere.hugeicons.stroke.Connect
@@ -82,6 +83,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -107,7 +109,6 @@ import me.rerere.rikkahub.ui.components.ai.ModelAbilityTag
 import me.rerere.rikkahub.ui.components.ai.ModelModalityTag
 import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.components.ai.ModelTypeTag
-import me.rerere.rikkahub.ui.components.ai.ProviderBalanceText
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
 import me.rerere.rikkahub.ui.components.ui.ShareSheet
@@ -120,9 +121,10 @@ import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.useEditState
 import me.rerere.rikkahub.ui.pages.assistant.detail.CustomBodies
 import me.rerere.rikkahub.ui.pages.assistant.detail.CustomHeaders
+import me.rerere.rikkahub.ui.pages.setting.components.ProviderArchiveAction
+import me.rerere.rikkahub.data.datastore.providerArchiveReferences
 import me.rerere.rikkahub.ui.pages.setting.components.ProviderConfigure
 import me.rerere.rikkahub.ui.pages.setting.components.ProviderConnectionTester
-import me.rerere.rikkahub.ui.pages.setting.components.SettingProviderBalanceOption
 import me.rerere.rikkahub.ui.pages.setting.components.isUsingDefaultBaseUrl
 import me.rerere.rikkahub.ui.pages.setting.components.resetBaseUrlToDefault
 import me.rerere.rikkahub.ui.theme.CustomColors
@@ -143,7 +145,6 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
     val provider = settings.providers.find { it.id == id } ?: return
     val pager = rememberPagerState { 2 }
     val scope = rememberCoroutineScope()
-    val toaster = LocalToaster.current
     val context = LocalContext.current
 
     val onEdit = { newProvider: ProviderSetting ->
@@ -231,12 +232,15 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
                 0 -> {
                     SettingProviderConfigPage(
                         provider = provider,
+                        archiveReferences = settings.providerArchiveReferences(provider),
+                        onSetArchived = { vm.setProviderArchived(provider.id, it) },
                         onEdit = {
                             onEdit(it)
-                            toaster.show(
-                                context.getString(R.string.setting_provider_page_save_success),
-                                type = ToastType.Success
-                            )
+                            Toast.makeText(
+                                context,
+                                R.string.setting_provider_page_save_success,
+                                Toast.LENGTH_SHORT
+                            ).show()
                         },
                         onDelete = {
                             onDelete()
@@ -259,10 +263,12 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
 @Composable
 private fun SettingProviderConfigPage(
     provider: ProviderSetting,
+    archiveReferences: List<String>,
+    onSetArchived: (Boolean) -> Unit,
     onEdit: (ProviderSetting) -> Unit,
     onDelete: () -> Unit
 ) {
-    var internalProvider by remember(provider) { mutableStateOf(provider) }
+    var internalProvider by remember(provider.copyProvider(archived = false)) { mutableStateOf(provider) }
     var showDeleteDialog by remember { mutableStateOf(false) }
 
     Column(
@@ -280,22 +286,13 @@ private fun SettingProviderConfigPage(
             }
         )
 
-        if (internalProvider is ProviderSetting.OpenAI) {
-            SettingProviderBalanceOption(
-                provider = internalProvider,
-                balanceOption = internalProvider.balanceOption,
-                onEdit = { internalProvider = internalProvider.copyProvider(balanceOption = it) }
-            )
-            ProviderBalanceText(providerSetting = provider, style = MaterialTheme.typography.labelSmall)
-        }
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ProviderConnectionTester(
-                internalProvider = internalProvider,
+                internalProvider = internalProvider.copyProvider(archived = provider.archived),
             )
 
             Spacer(Modifier.weight(1f))
@@ -322,12 +319,14 @@ private fun SettingProviderConfigPage(
 
             Button(
                 onClick = {
-                    onEdit(internalProvider)
+                    onEdit(internalProvider.copyProvider(archived = provider.archived))
                 }
             ) {
                 Text(stringResource(R.string.setting_provider_page_save))
             }
         }
+
+        ProviderArchiveAction(provider, archiveReferences, onSetArchived)
 
         // 硅基流动图标
         if (provider is ProviderSetting.OpenAI && provider.baseUrl.contains("siliconflow.cn")) {
@@ -389,7 +388,7 @@ private fun ModelList(
 ) {
     val providerManager = koinInject<ProviderManager>()
     val toaster = LocalToaster.current
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val modelList by produceState(emptyList(), providerSetting) {
         value = emptyList()
         try {
@@ -401,7 +400,7 @@ private fun ModelList(
             throw e
         } catch (e: Exception) {
             toaster.show(
-                context.getString(R.string.setting_provider_page_scan_error, e.message ?: e.javaClass.simpleName),
+                resources.getString(R.string.setting_provider_page_scan_error, e.message ?: e.javaClass.simpleName),
                 type = ToastType.Error
             )
         }

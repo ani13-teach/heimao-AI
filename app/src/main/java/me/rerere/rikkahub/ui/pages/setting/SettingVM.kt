@@ -11,6 +11,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.validationError
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.deleteProvider
+import me.rerere.rikkahub.data.datastore.setProviderArchived
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.migrateLegacyApiKey
 import me.rerere.rikkahub.data.ai.mcp.serverUrl
@@ -135,6 +136,12 @@ class SettingVM(
                 val names = current.mcpServers.mapTo(mutableSetOf()) { it.commonOptions.name }
                 current.copy(mcpServers = current.mcpServers + configs.filter { names.add(it.commonOptions.name) }.map { it.migrateLegacyApiKey() })
             }
+        }
+    }
+
+    fun setProviderArchived(id: Uuid, archived: Boolean) {
+        viewModelScope.launch {
+            settingsStore.transformLatest { it.setProviderArchived(id, archived) }
         }
     }
 

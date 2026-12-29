@@ -15,6 +15,18 @@ class ChatInputState {
     var editingMessage by mutableStateOf<Uuid?>(null)
     private var editingParts: List<UIMessagePart>? = null
     private var editingAttachmentUrls: Set<String> = emptySet()
+    private var navigationInputInitialized = false
+
+    suspend fun initializeFromNavigation(
+        text: String?,
+        loadAttachments: suspend () -> List<UIMessagePart>,
+    ) {
+        if (navigationInputInitialized) return
+        val attachments = loadAttachments()
+        if (attachments.isNotEmpty()) messageContent = attachments
+        if (!text.isNullOrEmpty()) setMessageText(text)
+        navigationInputInitialized = true
+    }
 
     fun clearInput() {
         textContent.setTextAndPlaceCursorAtEnd("")

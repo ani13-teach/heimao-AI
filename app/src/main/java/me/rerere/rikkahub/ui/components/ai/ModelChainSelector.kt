@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.data.datastore.isProviderArchived
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -116,7 +118,11 @@ private fun chainModelLabel(id: Uuid?, providers: List<ProviderSetting>): String
     val provider = providers.firstOrNull { p -> p.models.any { it.id == id } }
     val model = provider?.models?.firstOrNull { it.id == id }
     return if (provider != null && model != null) {
-        "${provider.name} / ${model.modelId}" + if (!provider.enabled) "（供应商已禁用）" else ""
+        "${provider.name} / ${model.modelId}" + when {
+            model.isProviderArchived(providers) -> "（供应商已归档）"
+            !provider.enabled -> "（供应商已禁用）"
+            else -> ""
+        }
     } else {
         id?.let { "模型已失效：$it" } ?: "未选择模型"
     }
@@ -157,7 +163,7 @@ private fun ModelChainEditor(
     var selection by remember { mutableStateOf<Int?>(null) }
     var search by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf<String?>(null) }
-    val candidates = providers.filter { it.enabled }.flatMap { provider ->
+    val candidates = providers.filter { it.isAvailable }.flatMap { provider ->
         provider.models.filter(accept).map { provider to it }
     }
     val candidateIds = candidates.map { it.second.id }.toSet()

@@ -6,6 +6,7 @@ import me.rerere.ai.core.Tool
 import me.rerere.rikkahub.data.ai.tools.MEMORY_TOOL_NAMES
 import me.rerere.rikkahub.data.ai.tools.workspaceFileToolExamples
 import me.rerere.rikkahub.data.ai.tools.workspaceNativeToolExamples
+import me.rerere.rikkahub.data.ai.tools.chatVideoToolExamples
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
@@ -138,7 +139,7 @@ internal fun describeCodemodeTool(tool: Tool, includeExamples: Boolean = true): 
         schema?.required?.let { put("required", JsonArray(it.map(::JsonPrimitive))) }
     })
     if (includeExamples) {
-        val examples = (workspaceFileToolExamples + workspaceNativeToolExamples).filter {
+        val examples = (workspaceFileToolExamples + workspaceNativeToolExamples + chatVideoToolExamples).filter {
             it.getValue("tool").jsonPrimitive.content == tool.name
         }
         if (examples.isNotEmpty()) put("examples", JsonArray(examples))

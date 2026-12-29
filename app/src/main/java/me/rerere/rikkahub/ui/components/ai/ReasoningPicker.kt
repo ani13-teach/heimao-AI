@@ -49,7 +49,13 @@ import me.rerere.rikkahub.ui.components.ui.icons.ReasoningLow
 import me.rerere.rikkahub.ui.components.ui.icons.ReasoningMedium
 import kotlin.math.roundToInt
 
-private val levels = ReasoningLevel.entries
+private val levels = listOf(
+    ReasoningLevel.LOW,
+    ReasoningLevel.MEDIUM,
+    ReasoningLevel.HIGH,
+    ReasoningLevel.XHIGH,
+    ReasoningLevel.MAX,
+)
 private val levelCount = levels.size
 
 @Composable
@@ -102,8 +108,11 @@ fun ReasoningPicker(
     val previewLevel = levels[previewIndex]
     val previewLabel = previewLevel.label()
 
-    LaunchedEffect(currentIndex) {
+    LaunchedEffect(reasoningLevel) {
         sliderValue = currentIndex.toFloat()
+        if (reasoningLevel !in levels) {
+            onUpdateReasoningLevel(levels.first())
+        }
     }
 
     ModalBottomSheet(
@@ -269,7 +278,7 @@ private fun ReasoningLevel.label(): String = when (this) {
 @Preview(showBackground = true)
 private fun ReasoningPickerPreview() {
     MaterialTheme {
-        var level by remember { mutableStateOf(ReasoningLevel.AUTO) }
+        var level by remember { mutableStateOf(ReasoningLevel.LOW) }
         ReasoningPicker(
             reasoningLevel = level,
             onUpdateReasoningLevel = { level = it }

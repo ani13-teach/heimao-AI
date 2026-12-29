@@ -15,7 +15,7 @@ class DefaultProvidersTest {
     }
 
     @Test
-    fun `default providers should include vercel ai gateway with expected balance config`() {
+    fun `default providers should include vercel ai gateway with expected defaults`() {
         val vercelProviders = DEFAULT_PROVIDERS
             .filterIsInstance<ProviderSetting.OpenAI>()
             .filter { it.name == "Vercel AI Gateway" }
@@ -26,8 +26,5 @@ class DefaultProvidersTest {
         assertEquals("https://ai-gateway.vercel.sh/v1", provider.baseUrl)
         assertFalse(provider.enabled)
         assertTrue(provider.builtIn)
-        assertTrue(provider.balanceOption.enabled)
-        assertEquals("/credits", provider.balanceOption.apiPath)
-        assertEquals("balance", provider.balanceOption.resultPath)
     }
 }

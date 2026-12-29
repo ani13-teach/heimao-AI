@@ -154,8 +154,8 @@ private fun TextView.setComposeTextStyle(
         // align
         textStyle.textAlign.let {
             gravity = when (it) {
-                TextAlign.Left -> Gravity.LEFT
-                TextAlign.Right -> Gravity.RIGHT
+                TextAlign.Left -> if (layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL) Gravity.END else Gravity.START
+                TextAlign.Right -> if (layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL) Gravity.START else Gravity.END
                 TextAlign.Center -> Gravity.CENTER_HORIZONTAL
                 TextAlign.Start -> Gravity.START
                 TextAlign.End -> Gravity.END

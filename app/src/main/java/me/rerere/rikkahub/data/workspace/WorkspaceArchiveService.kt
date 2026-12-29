@@ -1,8 +1,10 @@
 package me.rerere.rikkahub.data.workspace
 
+import me.rerere.rikkahub.data.db.migrations.Migration_32_33
 import me.rerere.rikkahub.data.db.migrations.Migration_31_32
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import androidx.core.database.sqlite.transaction
 import android.util.Log
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -992,7 +994,7 @@ class WorkspaceArchiveService(
         budget: WorkspaceArchiveBudget,
     ): File {
         if (sourceVersion == AppDatabase.CURRENT_VERSION) return source
-        require(sourceVersion == 31) { "Unsupported portable database schema $sourceVersion" }
+        require(sourceVersion in setOf(31, 32)) { "Unsupported portable database schema $sourceVersion" }
         val directory = File(stagingRoot, "portable-upgraded")
         require(directory.mkdirs() || directory.isDirectory) { "Unable to create portable database staging" }
         val target = File(directory, "rikka_hub")
@@ -2406,7 +2408,7 @@ class WorkspaceArchiveService(
             "Staged database is not a regular file"
         }
         require(file.length() > 0L) { "Staged database is empty" }
-        require(expectedVersion in setOf(31, 32)) {
+        require(expectedVersion in setOf(31, 32, 33)) {
             "Unsupported staged database schema $expectedVersion"
         }
         val validationHelper = openStagedDatabaseForValidation(file, expectedVersion)
@@ -2433,7 +2435,11 @@ class WorkspaceArchiveService(
                 "Staged database Room identity is malformed"
             }
             val schema = readRoomSchemaSnapshot(staged, userVersion, identity)
-            val expectation = if (expectedVersion == 31) ROOM_SCHEMA_31_EXPECTATION else ROOM_SCHEMA_32_EXPECTATION
+            val expectation = when (expectedVersion) {
+                31 -> ROOM_SCHEMA_31_EXPECTATION
+                32 -> ROOM_SCHEMA_32_EXPECTATION
+                else -> ROOM_SCHEMA_33_EXPECTATION
+            }
             if (!roomSchemaIsExact(schema, expectation)) {
                 // The message reaches the backup UI, so name the drifting objects there instead of
                 // only stating that the schema is not the current Room schema. A release build
@@ -2997,6 +3003,7 @@ class WorkspaceArchiveService(
             Migration_29_30,
             Migration_30_31,
             Migration_31_32,
+            Migration_32_33,
         )
         private const val MESSAGE_FTS_TABLE = "message_fts"
         private val FTS_SHADOW_NAMES = setOf(
@@ -3071,8 +3078,7 @@ internal fun sanitizeWorkspaceDatabaseCopy(
         SQLiteDatabase.OPEN_READWRITE,
     )
     try {
-        database.beginTransaction()
-        try {
+        database.transaction {
             if (removeSnapshots) database.execSQL("DELETE FROM workspace_snapshots")
             // An archive is not an executable approval. Invalidate confirmations in the isolated
             // copy (both export and restore), leaving the source database untouched.
@@ -3102,9 +3108,6 @@ internal fun sanitizeWorkspaceDatabaseCopy(
                     }
                 }
             }
-            database.setTransactionSuccessful()
-        } finally {
-            database.endTransaction()
         }
         database.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { cursor ->
             require(cursor.moveToFirst()) { "SQLite WAL checkpoint returned no status" }

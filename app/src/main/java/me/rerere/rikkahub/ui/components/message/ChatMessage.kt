@@ -6,6 +6,9 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +38,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -48,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.buildAnnotatedString
@@ -79,6 +84,8 @@ import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.findModelForHistory
+import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.workspace.WorkspaceStorageArea
 import me.rerere.rikkahub.data.datastore.findModelProviderNameForHistory
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
@@ -100,7 +107,9 @@ import me.rerere.rikkahub.ui.theme.extendColors
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.openUrl
 import me.rerere.rikkahub.utils.urlDecode
+import org.koin.compose.koinInject
 import java.util.Locale
+import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
@@ -111,6 +120,7 @@ fun ChatMessage(
     model: Model? = null,
     assistant: Assistant? = null,
     workspaceId: String? = null,
+    workspaceCwd: String? = null,
     lastMessage: Boolean = false,
     onFork: () -> Unit,
     onRegenerate: () -> Unit,
@@ -139,6 +149,29 @@ fun ChatMessage(
     val navController = LocalNavController.current
     val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
+    val workspaceRepository: WorkspaceRepository? = if (workspaceId != null) koinInject() else null
+    val downloadScope = rememberCoroutineScope()
+    var pendingDownloadPath by remember { mutableStateOf<String?>(null) }
+    val downloadLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        val path = pendingDownloadPath.also { pendingDownloadPath = null } ?: return@rememberLauncherForActivityResult
+        if (uri == null || workspaceId == null || workspaceRepository == null) return@rememberLauncherForActivityResult
+        downloadScope.launch {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { output ->
+                    workspaceRepository.exportFile(
+                        workspaceId,
+                        WorkspaceStorageArea.FILES,
+                        path,
+                        output,
+                    )
+                } ?: error("无法写入下载文件")
+            }.onFailure { error ->
+                Toast.makeText(context, error.message ?: "下载失败", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start,
@@ -166,7 +199,10 @@ fun ChatMessage(
                 )
             }
         }
-        val uriHandler = rememberAppUriHandler(workspaceId)
+        val uriHandler = rememberAppUriHandler(workspaceId, workspaceCwd) { path ->
+            pendingDownloadPath = path
+            downloadLauncher.launch(path.substringAfterLast('/').ifBlank { "download" })
+        }
         CompositionLocalProvider(LocalUriHandler provides uriHandler) {
             ProvideTextStyle(textStyle) {
                 MessagePartsBlock(
@@ -651,7 +687,7 @@ private fun MessagePartsBlock(
                     expand = !expand
                 }
             ) {
-                Text(stringResource(R.string.citations_count, annotations.size))
+                Text(pluralStringResource(R.plurals.citations_count, annotations.size, annotations.size))
             }
         }
     }

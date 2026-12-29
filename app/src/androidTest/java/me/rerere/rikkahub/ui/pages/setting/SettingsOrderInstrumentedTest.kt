@@ -8,6 +8,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -68,7 +69,7 @@ class SettingsOrderInstrumentedTest {
 
     private fun showPage() {
         compose.setContent {
-            val navigator = Navigator(mutableStateListOf<NavKey>(Screen.Setting))
+            val navigator = remember { Navigator(mutableStateListOf<NavKey>(Screen.Setting)) }
             CompositionLocalProvider(
                 LocalNavController provides navigator,
                 LocalToaster provides rememberToasterState(),

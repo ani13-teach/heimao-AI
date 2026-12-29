@@ -78,7 +78,7 @@ internal fun WorkspaceBrowser(
         }
         OutlinedTextField(
             value = state.query, onValueChange = vm::setQuery,
-            placeholder = { Text("搜索当前目录") }, singleLine = true, enabled = !busy,
+            placeholder = { Text("搜索当前目录及子目录的名称") }, singleLine = true, enabled = !busy,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             trailingIcon = { if (state.query.isNotEmpty()) TextButton(onClick = { vm.setQuery("") }) { Text("清除") } },
         )
@@ -135,7 +135,13 @@ internal fun WorkspaceBrowser(
                         headlineContent = { Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                         supportingContent = {
                             val date = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(entry.updatedAt))
-                            Text((if (entry.isDirectory) "文件夹" else entry.sizeBytes.fileSizeToString()) + " · " + date, maxLines = 1)
+                            Column {
+                                if (state.query.isNotEmpty()) {
+                                    val parent = entry.path.substringBeforeLast('/', "").removePrefix(state.path).trimStart('/')
+                                    if (parent.isNotEmpty()) Text(parent, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                Text((if (entry.isDirectory) "文件夹" else entry.sizeBytes.fileSizeToString()) + " · " + date, maxLines = 1)
+                            }
                         },
                         leadingContent = {
                             if (selecting) Checkbox(entry.path in state.selected, { vm.toggleSelection(entry) }, enabled = !busy)

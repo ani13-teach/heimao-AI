@@ -23,6 +23,7 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,8 +60,8 @@ fun ProviderConnectionTester(
     var showTestDialog by remember { mutableStateOf(false) }
     val providerManager = koinInject<ProviderManager>()
 
-    IconButton(onClick = { showTestDialog = true }) {
-        Icon(HugeIcons.Connect, null)
+    IconButton(onClick = { showTestDialog = true }, enabled = !internalProvider.archived) {
+        Icon(HugeIcons.Connect, stringResource(R.string.setting_provider_page_test_connection))
     }
 
     if (showTestDialog) {
@@ -73,7 +74,7 @@ fun ProviderConnectionTester(
         }
         var streamingText by remember(internalProvider, model) { mutableStateOf("") }
         var testJob by remember { mutableStateOf<Job?>(null) }
-        var testId by remember { mutableStateOf(0) }
+        var testId by remember { mutableIntStateOf(0) }
 
         fun cancelTest() {
             testId++

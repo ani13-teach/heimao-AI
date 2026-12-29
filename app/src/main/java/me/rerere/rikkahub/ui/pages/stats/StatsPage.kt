@@ -28,11 +28,18 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,53 +57,71 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.TextStyle
 import java.time.temporal.TemporalAdjusters
-import java.util.Locale
+
 
 @Composable
-fun StatsPage(vm: StatsVM = koinViewModel()) {
-    val stats by vm.stats.collectAsStateWithLifecycle()
+fun StatsPage(vm: StatsVM? = null) {
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        modifier = if (selectedTab == 1) Modifier.nestedScroll(scrollBehavior.nestedScrollConnection) else Modifier,
         topBar = {
-            LargeFlexibleTopAppBar(
-                title = { Text(stringResource(R.string.stats_page_title)) },
-                navigationIcon = { BackButton() },
-                scrollBehavior = scrollBehavior,
-                colors = CustomColors.topBarColors,
-            )
+            Column {
+                if (selectedTab == 0) {
+                    TopAppBar(
+                        title = { Text(stringResource(R.string.stats_page_title)) },
+                        navigationIcon = { BackButton() },
+                        colors = CustomColors.topBarColors,
+                    )
+                } else {
+                    LargeFlexibleTopAppBar(
+                        title = { Text(stringResource(R.string.stats_page_title)) },
+                        navigationIcon = { BackButton() },
+                        scrollBehavior = scrollBehavior,
+                        colors = CustomColors.topBarColors,
+                    )
+                }
+                PrimaryTabRow(selectedTabIndex = selectedTab) {
+                    listOf("Token 用量", "聊天统计").forEachIndexed { index, title ->
+                        Tab(selected = selectedTab == index, onClick = { selectedTab = index }, text = { Text(title) })
+                    }
+                }
+            }
         },
         containerColor = CustomColors.topBarColors.containerColor,
     ) { padding ->
-        if (stats.isLoading) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator()
-            }
+        if (selectedTab == 0) {
+            Box(Modifier.fillMaxSize().padding(padding)) { UsageStatsContent() }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = padding + PaddingValues(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item {
-                    HeatmapCard(
-                        conversationsPerDay = stats.conversationsPerDay,
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                    )
-                }
-                item {
-                    StatsGrid(
-                        stats = stats,
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                    )
-                }
+            ChatStatsContent(padding, vm)
+        }
+    }
+}
+
+@Composable
+private fun ChatStatsContent(padding: PaddingValues, vm: StatsVM?) {
+    val chatVm = vm ?: koinViewModel<StatsVM>()
+    val stats by chatVm.stats.collectAsStateWithLifecycle()
+    if (stats.isLoading) {
+        Box(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator()
+        }
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = padding + PaddingValues(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item {
+                HeatmapCard(stats.conversationsPerDay, Modifier.padding(horizontal = 8.dp))
+            }
+            item {
+                StatsGrid(stats, Modifier.padding(horizontal = 8.dp))
             }
         }
     }
@@ -219,7 +244,7 @@ private fun ChatHeatmap(conversationsPerDay: Map<LocalDate, Int>) {
                                 text = if (labelDate.monthValue == 1) {
                                     labelDate.year.toString()
                                 } else {
-                                    labelDate.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+                                    labelDate.month.getDisplayName(TextStyle.SHORT, LocalConfiguration.current.locales[0])
                                 },
                                 modifier = Modifier.wrapContentWidth(unbounded = true),
                                 style = MaterialTheme.typography.labelSmall,

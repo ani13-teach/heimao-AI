@@ -52,7 +52,9 @@ git remote -v
 
 自动上下文压缩由 `ContextBlocks.kt` 与 `GenerationHandler.kt` 实现，在普通发送、重新生成和工具续跑请求前检查完整上下文预算。较早且完整结束的历史合并为一份滚动摘要，原聊天记录保留，当前轮和最近一个完整轮保留全文。未达到阈值时，复用完全相同的摘要消息并追加近期历史；达到阈值后，将旧摘要和新增可压缩历史一起生成一份新摘要。全局触发长度与压缩目标在模型设置中配置，默认分别为估算的 100000 和 10000 token；触发长度为 0 时完全跳过自动压缩与旧摘要投影，使用历史原文。摘要块通过来源内容、选中消息路径、会话与助手归属校验，失效块不参与发送。旧摘要仅在来源有效且不覆盖近期保护轮时导入。
 
-摘要块保存在 Room 32 的 `context_block` 表中，与原件在同一事务提交；删除会话时级联删除。数据库迁移为 31→32，31 版工作区备份先在隔离暂存副本升级，通过 32 版结构校验后激活。普通聊天导出仍使用原始选中消息。滚动摘要使用 formatVersion=2 的不可变快照，沿用现有表结构。旧版块在下次达到阈值时合并，历史快照保留。必留内容超过目标、摘要请求或输出超出预算时停止该次请求并返回错误。旧的手动压缩入口和按消息条数限制上下文的设置已移除。
+摘要块保存在 `context_block` 表中，与原件在同一事务提交；删除会话时级联删除。该表由 31→32 迁移建立；31、32 版工作区备份先在隔离暂存副本升级，通过当前版本结构校验后激活。普通聊天导出仍使用原始选中消息。滚动摘要使用 formatVersion=2 的不可变快照，沿用现有表结构。旧版块在下次达到阈值时合并，历史快照保留。必留内容超过目标、摘要请求或输出超出预算时停止该次请求并返回错误。旧的手动压缩入口和按消息条数限制上下文的设置已移除。
+
+提供商页面在搜索栏下区分“当前”和“已归档”，归档数量实时显示；当前列表左滑弹出归档确认、右滑弹出删除确认，两种弹窗共用布局与按钮样式，取消或返回后卡片复位；已归档列表支持右滑删除和直接恢复。详情配置页可确认归档或取消归档。供应商的 `archived` 标记独立于 `enabled`，随现有 DataStore 设置和完整备份保存，旧配置默认未归档；取消归档保留原启用状态、排序、模型、收藏及各类引用。归档模型从模型选择、收藏和备用候选中隐藏，聚合调用跳过并记录原因；旧会话和默认模型保留选择并标注已归档。`data/datastore/ProviderAvailability.kt` 集中提供请求前检查，覆盖聊天、标题、建议、翻译、OCR、压缩和生图，模型覆盖供应商配置也不能绕过归档。历史消息与用量统计继续读取原配置，不调整聊天库结构。相关回归为 `ProviderArchiveSettingsTest`、`ProviderArchiveTest` 和设备 `ProviderArchiveInstrumentedTest`、`SwipeableProviderItemInstrumentedTest`。
 
 ## 4. 模块与主调用链
 
@@ -85,7 +87,28 @@ ChatPage / ChatVM
 
 核心概念：Assistant 是助手配置；Conversation 是持久会话；MessageNode 持有可切换的备选消息；UIMessage 是含文本、图片、reasoning、tool 等 part 的消息。修改可见分支时，不能误把所有备选消息当作当前模型上下文。
 
+聊天模型由 `data/datastore/ConversationModel.kt` 统一按会话选择、所属助手默认、全局默认的顺序解析，使用会话所属助手而非全局当前助手。聊天页换模型通过 `ChatService.setChatModel` 和 Repository 的专列更新保存 `Conversation.chatModelId` 至 `ConversationEntity.chat_model_id`，成功后通过 `SettingsStore.updateAssistantModel` 将该模型记为所属助手的新会话默认值；选择后即使尚未发消息也会持久化。切回旧会话只读取其选择，不修改新会话默认值。普通保存及生成检查点保留数据库中的模型选择；选择保存与生成保存共用会话锁，页面离开不取消保存。已删除模型保留失效状态，重新选择后再发送；聚合重试及工具续跑保留原有显式模型优先级。分叉继承来源会话模型，聊天导出及完整备份携带该选择。回归入口为 `ConversationModelTest`、`ConversationModelSelectionTest`、`ConversationRegularUpdateMergeTest`、设备 `ConversationModelPersistenceTest` 和 `Migration_32_33_Test`。
+
+### 本机 Token 统计
+
+侧栏“统计”包含“Token 用量”和原有“聊天统计”页签。`ProviderManager` 的可选装饰入口在应用 DI 中安装 `data/usage/UsageTrackingProvider.kt`，覆盖统一 Provider 入口的流式与非流式文本调用，每次调用终结保存一条记录；流式 usage 先合并再记账，失败或取消时保留已收到的计数，外部重试和工具续跑独立累计，Claude 内部暂停续跑沿用 Provider 已累计的用量。首字计时使用单调时钟，从收集流开始到首次非空正文、思考、工具或图片响应；非流式不计首字样本。
+
+`TokenUsageDatabase` 是 `noBackupFilesDir/token_usage.db` 中的独立 Room 数据库，结构导出在 `app/schemas/me.rerere.rikkahub.data.usage.TokenUsageDatabase/`，不修改聊天库版本或备份 schema gate。统计不随聊天删除、日志开关/清理或备份恢复变化，也不随备份迁移。记录只含供应商/模型标识及名称、请求开始时间、Token 和计时，不保存正文或凭据。写入在不可取消的 IO 段内完成，写入失败提示统计可能不完整，不阻止聊天。
+
+`TokenUsageDao` 按请求开始时间的左闭右开区间做 SQL 聚合，再由 `UsageStatsVM` 组合供应商/模型筛选与分组。日期转换使用本地时区的整日边界。缓存总量为缓存读取量，已含在输入中；命中率按明确上报读取量的请求输入加权，未知计数不当作零命中，累计 Token 优先采用上报总量。供应商选项由 `usageProviderOptions` 使用日期范围内的全部分组汇总排序，不受当前供应商或模型选择影响；保留无用量的已配置供应商和有记录的历史供应商。`UsageOptionSheet.kt` 提供可搜索选择面板，`UsageMetrics.kt` 负责双重点汇总和可展开明细，缓存命中率在折叠时仍可见。统计口径集中在 `UsageStatsContent.kt` 的说明弹窗。无记录使用独立空状态，未上报显示“未上报”，已上报且为零的计数正常显示 0，无有效命中率或首字计时样本显示“暂无样本”。采集和筛选回归位于 app `data/usage/` 单元测试，展示回归为 `UsagePresentationTest`；Room 日期与排序设备测试为 `TokenUsageDatabaseTest`，Compose 操作回归为 `UsageStatsInstrumentedTest`。
+
+
 聊天生图通过 `generate_image`、`edit_image` 和 `list_chat_images` 工具接入。每个助手在“本地工具 → 聊天绘图”中独立开关，`Assistant.enableChatImages` 默认开启并随助手设置保存；关闭后不注册这三项工具，也不注入其系统说明，旧任务手动重试同样检查开关。独立生图页沿用全局模型设置。`generate_image` 仅接收必填 `prompt` 和可选 `size`、`count`，始终从文字创建图片；旧调用多带的图片编号或保留构图字段会被忽略，不查询参考图。`edit_image` 接收参考图编号，省略时使用当前分支最近的图片；保留人物或构图也使用该工具。按相同文字重画时，先用 `list_chat_images` 取得原提示词和尺寸，再显式传给 `generate_image`。`ChatImageTools.kt` 从当前选中原件解析图片编号与历史要求，`ChatImageExecution.kt` 在发送请求前及每张成图保存后同步提交任务状态，`ImageGenerationService.kt` 与独立生图页共用 OpenAI 兼容图片接口。任务要求、参考编号和状态存入工具 metadata，成图作为托管附件保存在工具输出中，随聊天导出与备份，无新增数据库表。文字模型接收图片编号，看图模型可接收成图；上下文摘要不影响工具从原件查找图片。生图模型及参考图能力在模型配置页设置。图片请求关闭连接失败自动重发，同一用户轮内相同请求复用任务记录；手动重试建立新工具调用并保留原要求。文生图省略尺寸时使用 `auto`；图生图省略尺寸时依次取 `previous_image_id` 的已存尺寸、第一张参考图的已存生成尺寸、`auto`，显式 `auto` 覆盖继承。参数定义限定标准像素格式，执行前兼容乘号、大写 X 与分隔符两侧空格。参数错误返回 `status=invalid_arguments`、`request_submitted=false`、字段及原值，并接入工具校验反馈；程序按已保存的失败工具组限制同一真实用户轮内最多纠正一次，再次失败后关闭工具调用并说明未完成部分。实际生图失败、取消和中断仍需用户明确要求重试。
+
+### 视频观察
+
+`read_video` 和 `list_chat_videos` 为 Code Mode 内置延迟工具，无须安装或启用 Skill。工具目录只发送用途摘要，完整参数及示例通过 `api(name)` 查询。用户上传的视频在模型请求副本中替换为稳定编号；原附件、消息及分支保持不变。编号按原消息与内容位置生成，在记忆时间线拆分消息前投影。`list_chat_videos` 从当前选中原件查询，能找回被摘要覆盖的视频，拒绝其他分支或合成消息的编号。模型不支持工具时保留原视频请求路径。
+
+`read_video` 默认 `sheet`，一次返回视频信息及最多 16 帧的时间戳拼图；`probe` 仅返回信息；`frames` 按时间点或区间返回清晰画面；`changes` 返回相邻采样画面变化较大的候选区间。视觉操作要求当前模型支持图片输入，工具结果图片由现有 Codemode 链自动传给模型；脚本应显式输出时间信息。工具不分析音轨。返回时间来自实际解码帧，以首个视频样本为起点，按目标时刻已显示的画面取样，相同源帧只返回一次；抽样不能证明全程没有某事件。
+
+`data/media/video/` 负责参数与采样预算、Android `MediaExtractor`/`MediaCodec` 解码、旋转、YUV 转换及时间戳拼图；`data/ai/tools/ChatVideoTools.kt` 负责工具与请求投影，`ChatVideoReader.kt` 负责附件和工作区访问。只处理本地 MP4，帧像素不超过 4K。聊天输入必须属于当前分支及托管附件目录；工作区输入沿用 `/workspace` 规范化、助手/会话归属校验及 Repository 导出校验，最多 512 MiB，暂存副本在调用结束后移除。
+
+单次区间精查最多 60 个采样点，变化扫描最多 240 个；截断结果返回 `next_start_s`。解码全局串行、单次最多 120 秒，图片总量最多 24 MiB。同一生成过程复用最多 8 项未变化的输入及参数结果；返回图片作为托管附件参与聊天保存、导出和备份，无新增数据库结构。失败或取消时清理尚未交付的成图。回归入口为 `VideoReadRequestTest`、`ChatVideoToolsTest`、`VideoContextIntegrationTest` 及 `VideoObservationInstrumentedTest`，覆盖采样预算、分支/记忆投影、真实解码时间与旋转、图片传输及取消。
 
 ### 搜索结果
 
@@ -116,11 +139,13 @@ ChatPage / ChatVM
 
 日志 JSON 导出去掉缩进和可由默认值恢复的空字段，保留必需空字段、原始 JSON 中有意义的空值、零值、布尔值及全部错误记录；旧读取器继续使用 schema 7。
 
+Code Mode 的 MCP 结果转换失败由 `data/ai/mcp/McpResultDiagnostics.kt` 附带调用输入与响应诊断交给现有失败回调，`ChatLogStore` 通过 `data/log/McpResultDiagnostic.kt` 构造同一条 `ToolFailure`，保留原异常类型、实际执行参数及服务器编号，失败阶段为 `MCP_RESULT`。新增可选 `mcpResult` 字段属于 ERROR 类别，不依赖 CACHE／REASONING；关闭 ERROR 或调用成功时不采集响应。诊断保留 `isError` 的空值／真假、解析原因、全部内容块的类型计数、前 16 块的类型与文本片段、结构化返回片段，以及原始字符数、截断和省略块数。先遮盖输入及配置中已知凭据和常见敏感字段，再按每项 8192、合计 32768 字符限制片段；不保存非文本内容块的二进制数据。导出沿用错误条目的序列化，不需要任何请求日志。回归入口为 app `data/ai/mcp/McpResultDiagnosticsTest.kt`、`data/log/McpResultDiagnosticTest.kt` 和现有 `CodemodeMcpResultTest.kt`。
+
 回归测试：app `data/ai/codemode/CodemodeApiTest.kt`、`data/ai/codemode/CodemodeToolRoutingTest.kt`、`data/ai/codemode/CodemodeRunnerTest.kt`、设备 `data/ai/codemode/CodemodeInstrumentedTest.kt`，以及现有 `CodemodeContextCompressionTest.kt`、`ToolInvocationExecutorTest.kt` 和 `CodemodeToolContentTest.kt`。
 
 ### MCP 多密钥
 
-`McpCommonOptions.keyPool` 保存最多 20 条 API 密钥、轮换方式、传递位置、参数名和值格式。`McpApiKeys.kt` 负责配置校验、批量解析及旧 URL / 请求头密钥迁移；OAuth 配置沿用原有授权流程，不迁入密钥列表。`McpApiKeyConfigure.kt` 提供基础设置卡片、独立管理页和连接检查。密钥异常后的重试由每个工具的 `retryOnKeyFailure` 控制，Tavily 搜索和提取默认开启。
+`McpCommonOptions.keyPool` 保存最多 20 条 API 密钥、轮换方式、传递位置、参数名和值格式。`McpApiKeys.kt` 负责配置校验、批量解析及旧 URL / 请求头密钥迁移；OAuth 配置沿用原有授权流程，不迁入密钥列表。`McpApiKeyConfigure.kt` 提供基础设置卡片、独立管理页和连接检查。密钥异常后的重试由每个工具的 `retryOnKeyFailure` 控制，Tavily 搜索和提取默认开启。`TavilyToolError.kt` 仅识别这两个工具的顶层结构化／JSON 错误；即使 MCP 外层 `isError=false` 或缺失，也保留实际状态码与 `detail.error`，供 Code Mode 报错和密钥失败分类共用。正常结果正文不做额度关键词匹配，普通参数或服务器错误不触发换钥，错误响应不计成功次数并继续遮盖凭据。原始 `isError` 保留在诊断中，额度识别不改变逐次轮换／故障转移设置。回归入口为 `TavilyToolErrorTest.kt` 和 `McpKeySessionPoolTest.kt`。
 
 `McpKeyRotation` 统一分配密钥；轮换位置、冷却截止时间、失效与额度状态存入本机 `mcp_key_runtime` 私有设置，只记录凭据绑定的 SHA-256 摘要，不重复保存密钥。密钥内容、地址或传递方式变化后，旧状态不再适用。密钥列表仍随主设置备份，运行状态单独保存在本机。
 
@@ -137,6 +162,7 @@ ChatPage / ChatVM
 | 功能 | 入口 |
 | --- | --- |
 | 生成与会话服务 | `data/ai/GenerationHandler.kt`、`service/ChatService.kt` |
+| 本机 Token 统计 | `data/usage/`、`ui/pages/stats/UsageStatsVM.kt`、`UsageStatsContent.kt`；DI 为 `DataSourceModule.kt` |
 | 聊天生图与连续改图 | `data/ai/tools/ChatImageTools.kt`、`data/ai/ChatImageExecution.kt`、`data/ai/ImageGenerationService.kt` |
 | 输入/输出转换 | `data/ai/transformers/Transformer.kt` |
 | AI 文件与有限命令工具 | `data/ai/tools/WorkspaceTools.kt` |
@@ -158,12 +184,13 @@ ChatPage / ChatVM
 
 ### 文件工具
 
-AI 文件读写、编辑只接受 `/workspace` 或其子路径，走工作区文件区 API。路径规范化须拒绝越界、空字节、相邻前缀目录和外部目录；授权还要核对助手/会话的工作区归属。不能把描述文字或用户审批当成路径检查的替代品。
+AI 文件读写、编辑只接受 `/workspace` 或其子路径，走工作区文件区 API。路径规范化须拒绝越界、空字节、相邻前缀目录和外部目录；授权还要核对助手/会话的工作区归属。不能把描述文字或用户审批当成路径检查的替代品。Android 内部物理路径仍被拒绝，错误反馈指引模型通过 `workspace_list_files` 获取逻辑路径；Python 临时产物需先保存到 `/workspace`，不通过剥离路径前缀自动映射或放宽访问边界。
 
 ### 工作区页面与文件操作
 
-- 聊天输入框上方显示工作区名称和当前目录，可直接打开文件页、切换工作区或创建并绑定。绑定属于助手，切换时显示影响范围。
-- 文件页按目录分页读取，显示总数，支持当前目录名称搜索、名称／修改时间／大小排序、新建、重命名、多选移动和删除。目录栏可直接跳转到上级目录，并保留各目录的滚动位置。
+- 聊天输入框上方显示工作区名称和当前目录，可直接打开文件页、切换工作区或创建并绑定。绑定属于助手，切换时显示影响范围。聊天正文中用反引号标出的文件路径带下划线，可直接打开工作区文件或目录；`docs/面试指南.md` 等相对路径以会话当前目录为基准，`/workspace/...` 从工作区根目录定位。原生 Markdown 与 HTML 渲染共用 `ui/components/richtext/InlineCode.kt`，`ChatList`／`ChatMessage` 将当前目录传至 `rememberAppUriHandler`，通过 `SafeUriHandler` 校验后复用工作区导航。回归入口为 `WorkspacePathRenderingTest`、`SafeUriHandlerTest` 和设备 `ChatWorkspaceLinkInstrumentedTest`。
+- “让 AI 处理”先核对助手与工作区归属，再把文件路径和任务带到聊天输入框。导航携带的文字和附件由 `ChatInputState.initializeFromNavigation` 在当前聊天页面的 ViewModel 生命周期内只初始化一次；发送、编辑草稿或移除附件后，从统计等页面返回不会重新回填或重复导入。回归入口为 `ui/hooks/ChatInputStateTest.kt`。
+- 文件页按目录分页读取，显示总数，支持当前目录及所有子目录的名称搜索（不读取正文、不跟随符号链接），搜索结果显示相对当前目录的所在路径；未输入名称时仅列出当前目录。支持名称／修改时间／大小排序、新建、重命名、多选移动和删除。目录栏可直接跳转到上级目录，并保留各目录的滚动位置。
 - 页面在前台时监听当前目录变化，AI 写入、编辑和命令生成文件后自动刷新；切换目录时取消旧请求并校验返回顺序。文件列表更新与空间统计分开，进入管理页时统计当前工作区的文件、HOME 和临时目录占用。管理页保留工作区信息、文件与运行文件占用及命令超时；工作区工具保留归属校验，执行时直接返回结果。
 - 编辑器通过 ViewModel 保留草稿，显示未保存／保存中／已保存状态，离开前可保存、放弃或继续编辑。保存时在工作区写锁内核对原文件的 SHA-256，变化或删除时保留草稿并提供差异比较；用户比较后再次保存仍会核对最新版本。文本写入先写临时文件，再替换目标文件。
 - Markdown 提供阅读与编辑切换，CSV／TSV 按表格预览，代码阅读支持高亮和行号，超过 512 KiB 的文本按页只读查看。查找范围为当前已载入的文件或页面。
@@ -209,7 +236,7 @@ Python 运行临时目录位于工作区外的本次执行目录，完成后自�
 - 来源作为 user 权限的附加上下文放在最新用户要求之前，不创建隐藏消息节点。**`summaryContext` 会作为会话元数据持久缓存**，不能声称完全不落库。
 - 大来源需要分块归并、上限、进度与取消；先检查来源规模，不能一次加载所有历史再假装实现了内存上限。
 
-数据库版本为 **32**，以 `APP_DATABASE_VERSION` 为准。修改 Room 结构要同步 entity、版本、迁移注册、`app/schemas/` 与迁移测试；恢复逻辑中的 schema gate 也要检查。保留编号、助手归属、消息节点和总结元数据。旧 JSON 中普通未知字段可兼容忽略，但旧多态工具类型需显式迁移测试，不做破坏性数据清理。
+数据库版本为 **33**，以 `APP_DATABASE_VERSION` 为准。32→33 为会话增加可空的 `chat_model_id`，旧会话未选模型时沿用助手／全局默认；备份校验分别接受 31、32、33 的精确结构，旧版只在暂存副本迁移。修改 Room 结构要同步 entity、版本、迁移注册、`app/schemas/` 与迁移测试；恢复逻辑中的 schema gate 也要检查。保留编号、助手归属、消息节点和总结元数据。旧 JSON 中普通未知字段可兼容忽略，但旧多态工具类型需显式迁移测试，不做破坏性数据清理。
 
 ## 7. 备份恢复与隐私
 

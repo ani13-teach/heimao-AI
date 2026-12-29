@@ -23,6 +23,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,7 +63,7 @@ fun WorkspaceCwdPickerSheet(
     var entries by remember(workspaceId) { mutableStateOf<List<WorkspaceFileEntry>>(emptyList()) }
     var loading by remember(workspaceId) { mutableStateOf(true) }
     var loadError by remember(workspaceId) { mutableStateOf<String?>(null) }
-    var retry by remember { mutableStateOf(0) }
+    var retry by remember { mutableIntStateOf(0) }
     var activeLoadKey by remember(workspaceId) { mutableStateOf<Pair<String, String>?>(null) }
 
     LaunchedEffect(workspaceId, browsePath, retry) {

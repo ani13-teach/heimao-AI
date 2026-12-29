@@ -56,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
@@ -142,8 +143,7 @@ fun HistoryPage(vm: HistoryVM = koinViewModel()) {
                 title = {
                     Text(
                         if (summaryMode) {
-                            stringResource(
-                                R.string.history_page_summary_selected,
+                            pluralStringResource(R.plurals.history_page_summary_selected, selectedConversationIds.size,
                                 selectedConversationIds.size,
                             )
                         } else {
@@ -242,8 +242,7 @@ fun HistoryPage(vm: HistoryVM = koinViewModel()) {
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = stringResource(
-                                R.string.history_page_summary_selected,
+                            text = pluralStringResource(R.plurals.history_page_summary_selected, selectedConversationIds.size,
                                 selectedConversationIds.size,
                             ),
                             style = MaterialTheme.typography.labelLarge,

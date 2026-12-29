@@ -28,7 +28,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.codemode.CodemodeNestedCall
-import me.rerere.rikkahub.data.ai.codemode.codemodeMcpText
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
@@ -174,8 +173,8 @@ class McpManager(
             executedInput = normalizedArgs.toString(), serverId = serverId.toString(),
         )
         inputContext?.input = input
+        val config = settingsStore.settingsFlow.value.mcpServers.find { it.id == serverId }
         val result = try {
-            val config = settingsStore.settingsFlow.value.mcpServers.find { it.id == serverId }
             if (config?.commonOptions?.keyPool != null) keyPool.callTool(serverId, toolName, normalizedArgs)
             else sessionRegistry.callTool(serverId, toolName, normalizedArgs)
         } catch (e: CancellationException) {
@@ -199,7 +198,7 @@ class McpManager(
             )
         }
         if (currentCoroutineContext()[CodemodeNestedCall] != null) {
-            codemodeMcpText(result, toolName)?.let { return it }
+            codemodeMcpResult(result, toolName, input, chatLogStore.errorLogsEnabled, config)?.let { return it }
         }
         return result.content.map { content ->
             when (content) {

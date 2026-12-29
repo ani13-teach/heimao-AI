@@ -106,6 +106,7 @@ internal fun buildWorkspacePrompt(workspace: WorkspaceEntity, cwd: String? = nul
     appendLine("<workspace>")
     appendLine("Persistent portable workspace: \"${workspace.name}\". File-tool paths must be absolute under /workspace.")
     appendLine("Prefer built-in file and CSV/JSON tools; inspect actual paths and fields before processing. Full parameters and examples are available through api(name) inside codemode.")
+    appendLine("For MP4 video, use read_video inside codemode: start with an overview, then inspect relevant timestamps or intervals. Full parameters are available through api(name).")
     appendLine("Before using shell or Python, query workspace_capabilities for commands, dependencies and limits. workspace_shell is not full Bash: loops, heredoc, glob expansion, command substitution, user variables, stderr redirection and system packages are unsupported. Read stdout/stderr separately.")
     appendLine("Use workspace_python for tasks beyond built-in tools; supply code or an existing .py path directly. Python shares the app UID and is not a security sandbox.")
     appendLine("For workspace_read_file inside codemode, start with limit=1000; return one complete page with offset, nextOffset and hasMore. Follow nextOffset only after receiving the full page. If output is truncated, reread the same offset with a smaller limit or a larger max_output_tokens budget.")

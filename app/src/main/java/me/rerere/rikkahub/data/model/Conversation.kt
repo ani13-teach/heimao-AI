@@ -33,6 +33,7 @@ data class Conversation(
     @Serializable(with = InstantSerializer::class)
     val updateAt: Instant = Instant.now(),
     val customSystemPrompt: String? = null,
+    val chatModelId: Uuid? = null,
     val modeInjectionIds: Set<Uuid> = emptySet(),
     // Conversation-specific path inside the assistant's current workspace.
     val workspaceCwd: String? = null,

@@ -6,6 +6,7 @@ import me.rerere.ai.provider.ModelType
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.isProviderArchived
 import me.rerere.ai.provider.ProviderSetting
 import kotlin.uuid.Uuid
 
@@ -38,7 +39,7 @@ internal fun fallbackCandidates(
     fallbackModelIds: List<Uuid>,
     accept: (Model) -> Boolean,
 ): List<Model> {
-    val available = providers.filter { it.enabled }.flatMap { it.models }
+    val available = providers.filter { it.isAvailable }.flatMap { it.models }
     val fallbacks = fallbackModelIds.asSequence()
         .distinct()
         .filter { it != primaryModel.id }
@@ -47,7 +48,7 @@ internal fun fallbackCandidates(
         .take(MAX_MODEL_FALLBACKS)
         .toList()
 
-    return listOf(primaryModel) + fallbacks
+    return listOfNotNull(primaryModel.takeUnless { it.isProviderArchived(providers) }) + fallbacks
 }
 
 /**
@@ -65,7 +66,7 @@ internal suspend fun <R> runWithModelFallback(
     onCandidateFailed: (Model, Throwable) -> Unit = { _, _ -> },
     attempt: suspend (Model) -> R?,
 ): R {
-    require(candidates.isNotEmpty()) { "runWithModelFallback needs at least one candidate" }
+    require(candidates.isNotEmpty()) { "没有可用模型，请取消供应商归档或选择其他模型" }
 
     var lastFailure: Throwable? = null
     candidates.forEach { model ->

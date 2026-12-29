@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.workspace
 
+import me.rerere.rikkahub.data.db.migrations.Migration_32_33
 import me.rerere.rikkahub.data.db.migrations.Migration_31_32
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.utils.JsonInstant
@@ -188,8 +189,8 @@ class RoomSchema31ArchiveGateInstrumentedTest {
     }
 
     @Test
-    fun portable31And32VerifyWithoutChangingArchiveOrSourceDatabase() {
-        listOf(31, 32).forEach { version -> verifyPortableFixture(version, corruptHash = false, corruptSchema = false) }
+    fun portableSupportedVersionsVerifyWithoutChangingArchiveOrSourceDatabase() {
+        listOf(31, 32, 33).forEach { version -> verifyPortableFixture(version, corruptHash = false, corruptSchema = false) }
     }
 
     @Test
@@ -206,7 +207,7 @@ class RoomSchema31ArchiveGateInstrumentedTest {
         fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         try {
             helper.createDatabase(name, 31).close()
-            if (version == 32) helper.runMigrationsAndValidate(name, 32, true, Migration_31_32).close()
+            if (version >= 32) helper.runMigrationsAndValidate(name, version, true, Migration_31_32, Migration_32_33).close()
             tamper(context, name, buildList {
                 add(requireNotNull(roomSchema31ExpectedSnapshotForTest().sqliteMasterSql["message_fts"]))
                 if (corruptSchema) add("CREATE TABLE restore_attack (payload TEXT)")

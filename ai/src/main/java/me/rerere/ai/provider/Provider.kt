@@ -26,10 +26,6 @@ import me.rerere.ai.ui.handleTextGenerationResult
 interface Provider<T : ProviderSetting> {
     suspend fun listModels(providerSetting: T): List<Model>
 
-    suspend fun getBalance(providerSetting: T): String {
-        return "TODO"
-    }
-
     suspend fun generateText(
         providerSetting: T,
         messages: List<UIMessage>,

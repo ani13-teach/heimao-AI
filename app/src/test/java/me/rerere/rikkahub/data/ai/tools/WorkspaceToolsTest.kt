@@ -258,6 +258,15 @@ class WorkspaceToolsTest {
     }
 
     @Test
+    fun `Android internal paths are rejected with actionable logical path guidance`() {
+        val path = "/data/data/me.rerere.rikkahub/files/workspaces/other/files/.tmp/scan.jpg"
+        val error = assertThrows(IllegalArgumentException::class.java) { normalizeAiWorkspacePath(path) }
+        assertTrue(error.message!!.contains("workspace_list_files"))
+        assertTrue(error.message!!.contains("save it to /workspace"))
+        assertTrue(error.message!!.contains("Do not retry"))
+    }
+
+    @Test
     fun `shell command length is bounded`() {
         assertEquals("echo ok", validateWorkspaceShellCommand("echo ok"))
         assertThrows(IllegalArgumentException::class.java) {

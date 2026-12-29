@@ -47,7 +47,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,9 +75,9 @@ import me.rerere.hugeicons.stroke.NoteEdit
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.isProviderArchived
 import me.rerere.rikkahub.data.datastore.getAssistantById
-import me.rerere.rikkahub.data.datastore.getCurrentAssistant
-import me.rerere.rikkahub.data.datastore.getCurrentChatModel
+import me.rerere.rikkahub.data.datastore.getChatModel
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
@@ -157,14 +159,14 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
 
     val inputState = vm.inputState
 
-    // 初始化输入状态（处理传入的 files 和 text 参数）
-    LaunchedEffect(files, text) {
-        if (files.isNotEmpty()) {
+    LaunchedEffect(inputState, files, text) {
+        inputState.initializeFromNavigation(text?.base64Decode()) {
+            if (files.isEmpty()) return@initializeFromNavigation emptyList()
             val localFiles = filesManager.createChatFilesByContents(files)
             val contentTypes = files.mapNotNull { file ->
                 filesManager.getFileMimeType(file)
             }
-            val parts = buildList {
+            buildList {
                 localFiles.forEachIndexed { index, file ->
                     val type = contentTypes.getOrNull(index)
                     if (type?.startsWith("image/") == true) {
@@ -175,12 +177,6 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
                         add(UIMessagePart.Audio(url = file.toString()))
                     }
                 }
-            }
-            inputState.messageContent = parts
-        }
-        text?.base64Decode()?.let { decodedText ->
-            if (decodedText.isNotEmpty()) {
-                inputState.setMessageText(decodedText)
             }
         }
     }
@@ -351,6 +347,7 @@ private fun ChatPageContent(
                     state = inputState,
                     loading = loadingJob != null,
                     settings = setting,
+                    conversation = conversation,
                     hazeState = hazeState,
                     completionProviders = completionProviders,
                     messageQueue = messageQueue,
@@ -363,8 +360,8 @@ private fun ChatPageContent(
                     },
                     enableSearch = enableWebSearch,
                     onUpdateSearchMode = { mode ->
-                        val current = setting.getCurrentAssistant()
-                        val model = setting.getCurrentChatModel()
+                        val current = assistant
+                        val model = setting.getChatModel(conversation)
                         vm.updateSettings(
                             setting.copy(
                                 assistants = setting.assistants.map { assistant ->
@@ -425,7 +422,7 @@ private fun ChatPageContent(
                         inputState.clearInput()
                     },
                     onUpdateChatModel = {
-                        vm.setChatModel(assistant = setting.getCurrentAssistant(), model = it)
+                        vm.setChatModel(it)
                     },
                     onUpdateAssistant = {
                         vm.updateSettings(
@@ -585,7 +582,7 @@ private fun SummaryContextBar(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(R.string.chat_page_summary_scope, sourceCount),
+                    text = pluralStringResource(R.plurals.chat_page_summary_scope, sourceCount, sourceCount),
                     style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -617,6 +614,7 @@ private fun ChatFilesPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val toaster = LocalToaster.current
     val filesManager: FilesManager = koinInject()
     val workspaceBinding by vm.workspaceBinding.collectAsStateWithLifecycle()
@@ -743,7 +741,7 @@ private fun ChatFilesPickerSheet(
                         val localUri = filesManager.createChatFilesByContents(listOf(uri)).firstOrNull()
                             ?: run {
                                 toaster.show(
-                                    context.getString(R.string.chat_input_file_read_failed, fileName),
+                                    resources.getString(R.string.chat_input_file_read_failed, fileName),
                                     type = ToastType.Error
                                 )
                                 return@mapNotNull null
@@ -751,7 +749,7 @@ private fun ChatFilesPickerSheet(
                         UIMessagePart.Document(url = localUri.toString(), fileName = fileName, mime = mime)
                     } else {
                         toaster.show(
-                            context.getString(R.string.chat_input_unsupported_file_type, fileName),
+                            resources.getString(R.string.chat_input_unsupported_file_type, fileName),
                             type = ToastType.Error
                         )
                         null
@@ -852,8 +850,8 @@ private fun TopBar(
                 color = Color.Transparent,
             ) {
                 Column {
-                    val assistant = settings.getCurrentAssistant()
-                    val model = settings.getCurrentChatModel()
+                    val assistant = settings.getAssistantById(conversation.assistantId)
+                    val model = settings.getChatModel(conversation)
                     val provider = model?.findProvider(providers = settings.providers, checkOverwrite = false)
                     Text(
                         text = conversation.title.ifBlank { stringResource(R.string.chat_page_new_chat) },
@@ -863,7 +861,8 @@ private fun TopBar(
                     )
                     if (model != null) {
                         Text(
-                            text = "${assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }} / ${model.displayName}" + (provider?.name?.let { " ($it)" } ?: ""),
+                            text = "${assistant?.name?.ifBlank { stringResource(R.string.assistant_page_default_assistant) } ?: stringResource(R.string.assistant_page_default_assistant)} / ${model.displayName}" + (provider?.name?.let { " ($it)" } ?: "") +
+                                if (model.isProviderArchived(settings.providers)) "（供应商已归档）" else "",
                             overflow = TextOverflow.Ellipsis,
                             maxLines = 1,
                             color = LocalContentColor.current.copy(0.65f),

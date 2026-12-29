@@ -118,6 +118,9 @@ interface ConversationDAO {
     @Query("SELECT assistant_id FROM conversationentity WHERE id = :id")
     suspend fun getAssistantId(id: String): String?
 
+    @Query("UPDATE conversationentity SET chat_model_id = :modelId WHERE id = :id AND assistant_id = :assistantId")
+    suspend fun updateChatModel(id: String, assistantId: String, modelId: String): Int
+
     @Query("UPDATE conversationentity SET workspace_cwd = :workspaceCwd WHERE id = :id")
     suspend fun updateWorkspaceCwd(id: String, workspaceCwd: String): Int
 
