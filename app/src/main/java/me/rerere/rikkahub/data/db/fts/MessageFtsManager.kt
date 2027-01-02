@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.db.fts
 
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.ai.ui.UIMessage
@@ -7,6 +8,9 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.model.Conversation
 import java.time.Instant
+import java.util.UUID
+
+const val MAX_MESSAGE_SEARCH_QUERY_LENGTH = 200
 
 data class MessageSearchResult(
     val nodeId: String?,
@@ -16,6 +20,7 @@ data class MessageSearchResult(
     val title: String,
     val updateAt: Instant,
     val snippet: String,
+    val snippetHighlights: List<IntRange> = emptyList(),
 )
 
 enum class MessageSearchSort(val orderBy: String) {
@@ -28,45 +33,39 @@ class MessageFtsManager(private val database: AppDatabase) {
 
     private val db get() = database.openHelper.writableDatabase
 
-    suspend fun indexConversation(conversation: Conversation) = withContext(Dispatchers.IO) {
+    suspend fun indexConversation(conversation: Conversation) = database.withTransaction {
         val conversationId = conversation.id.toString()
-        db.beginTransaction()
+        db.execSQL("DELETE FROM message_fts WHERE conversation_id = ?", arrayOf(conversationId))
+        val insert = db.compileStatement(
+            "INSERT INTO message_fts(text, node_id, message_id, conversation_id, title, update_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?)"
+        )
         try {
-            db.execSQL("DELETE FROM message_fts WHERE conversation_id = ?", arrayOf(conversationId))
-            val insert = db.compileStatement(
-                "INSERT INTO message_fts(text, node_id, message_id, conversation_id, title, update_at) " +
-                    "VALUES (?, ?, ?, ?, ?, ?)"
-            )
-            try {
-                conversation.messageNodes.forEach { node ->
-                    node.messages.forEach { message ->
-                        val text = message.extractFtsText()
-                        if (text.isNotBlank()) {
-                            insert.clearBindings()
-                            insert.bindString(1, text)
-                            insert.bindString(2, node.id.toString())
-                            insert.bindString(3, message.id.toString())
-                            insert.bindString(4, conversationId)
-                            insert.bindString(5, conversation.title)
-                            insert.bindLong(6, conversation.updateAt.toEpochMilli())
-                            insert.executeInsert()
-                        }
+            conversation.messageNodes.forEach { node ->
+                node.messages.forEach { message ->
+                    val text = message.extractFtsText()
+                    if (text.isNotBlank()) {
+                        insert.clearBindings()
+                        insert.bindString(1, text)
+                        insert.bindString(2, node.id.toString())
+                        insert.bindString(3, message.id.toString())
+                        insert.bindString(4, conversationId)
+                        insert.bindString(5, conversation.title)
+                        insert.bindLong(6, conversation.updateAt.toEpochMilli())
+                        insert.executeInsert()
                     }
                 }
-            } finally {
-                insert.close()
             }
-            db.setTransactionSuccessful()
         } finally {
-            db.endTransaction()
+            insert.close()
         }
     }
 
-    suspend fun deleteConversation(conversationId: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteConversation(conversationId: String) = database.withTransaction {
         db.execSQL("DELETE FROM message_fts WHERE conversation_id = ?", arrayOf(conversationId))
     }
 
-    suspend fun deleteAll() = withContext(Dispatchers.IO) {
+    suspend fun deleteAll() = database.withTransaction {
         db.execSQL("DELETE FROM message_fts")
     }
 
@@ -115,6 +114,11 @@ class MessageFtsManager(private val database: AppDatabase) {
         cursor.use {
             buildList {
                 while (it.moveToNext()) {
+                    val snippet = if (it.isNull(0)) {
+                        MessageSearchSnippet(it.getString(6), emptyList())
+                    } else {
+                        parseMessageSearchSnippet(it.getString(6), statement.highlightStart, statement.highlightEnd)
+                    }
                     add(
                         MessageSearchResult(
                             nodeId = if (it.isNull(0)) null else it.getString(0),
@@ -123,7 +127,8 @@ class MessageFtsManager(private val database: AppDatabase) {
                             conversationNumber = it.getLong(3),
                             title = it.getString(4),
                             updateAt = Instant.ofEpochMilli(it.getLong(5)),
-                            snippet = it.getString(6),
+                            snippet = snippet.text,
+                            snippetHighlights = snippet.highlights,
                         )
                     )
                 }
@@ -135,6 +140,8 @@ class MessageFtsManager(private val database: AppDatabase) {
 internal data class MessageSearchStatement(
     val sql: String,
     val args: List<Any?>,
+    val highlightStart: String,
+    val highlightEnd: String,
 )
 
 internal fun buildMessageSearchStatement(
@@ -147,12 +154,15 @@ internal fun buildMessageSearchStatement(
 ): MessageSearchStatement {
     val normalizedKeyword = keyword.trim()
     require(normalizedKeyword.isNotEmpty()) { "Search query must not be blank" }
-    require(normalizedKeyword.length <= 200) { "Search query is too long" }
+    require(normalizedKeyword.length <= MAX_MESSAGE_SEARCH_QUERY_LENGTH) { "Search query is too long" }
     require(limit in 1..100) { "Search limit must be between 1 and 100" }
     require(assistantId != null || excludeConversationId == null) {
         "A global search cannot exclude a private assistant conversation"
     }
 
+    val markerId = UUID.randomUUID().toString()
+    val highlightStart = "\u0001$markerId:start\u0002"
+    val highlightEnd = "\u0001$markerId:end\u0002"
     val assistantFilter = if (assistantId == null) "" else "AND conversationentity.assistant_id = ?"
     val exclusionFilter = if (excludeConversationId == null) "" else "AND message_fts.conversation_id != ?"
     val baseSelect = """
@@ -161,8 +171,8 @@ internal fun buildMessageSearchStatement(
                message_fts.conversation_id AS conversation_id,
                conversationentity.conversation_number AS conversation_number,
                message_fts.title AS title,
-               message_fts.update_at AS update_at,
-               simple_snippet(message_fts, 0, '[', ']', '...', 30) AS snippet,
+               conversationentity.update_at AS update_at,
+               simple_snippet(message_fts, 0, ?, ?, '...', 30) AS snippet,
                rank AS search_rank
         FROM message_fts
         INNER JOIN conversationentity
@@ -192,7 +202,7 @@ internal fun buildMessageSearchStatement(
                    conversationentity.title AS snippet,
                    0.0 AS search_rank
             FROM conversationentity
-            WHERE conversationentity.title LIKE '%' || ? || '%'
+            WHERE conversationentity.title LIKE '%' || ? || '%' ESCAPE '\'
             $assistantFilter
               AND NOT EXISTS (
                   SELECT 1 FROM body_matches
@@ -231,15 +241,19 @@ internal fun buildMessageSearchStatement(
     return MessageSearchStatement(
         sql = sql,
         args = buildList {
+            add(highlightStart)
+            add(highlightEnd)
             add(normalizedKeyword)
             if (assistantId != null) add(assistantId)
             if (excludeConversationId != null) add(excludeConversationId)
             if (includeTitles) {
-                add(normalizedKeyword)
+                add(normalizedKeyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"))
                 if (assistantId != null) add(assistantId)
             }
             add(limit)
         },
+        highlightStart = highlightStart,
+        highlightEnd = highlightEnd,
     )
 }
 

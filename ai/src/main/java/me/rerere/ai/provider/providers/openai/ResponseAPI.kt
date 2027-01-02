@@ -38,6 +38,7 @@ import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.isInterruptedReasoning
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.CacheRequestOutcome
+import me.rerere.ai.provider.beginCacheRequest
 import me.rerere.ai.provider.observe
 import me.rerere.ai.provider.PromptCacheApi
 import me.rerere.ai.provider.observePromptCacheRequest
@@ -113,7 +114,7 @@ class ResponseAPI(
 
         Log.i(TAG, "generateText: ${json.encodeToString(requestBody)}")
 
-        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.RESPONSES, params, streaming = false)
+        val cacheCall = params.beginCacheRequest(request, requestBody, providerSetting, PromptCacheApi.RESPONSES, streaming = false)
         return cacheCall.observe {
             val response = client.newCall(request).await()
             cacheCall?.response(response)
@@ -160,7 +161,7 @@ class ResponseAPI(
 
         val decoder = ResponseApiStreamDecoder()
 
-        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.RESPONSES, params, streaming = true)
+        val cacheCall = params.beginCacheRequest(request, requestBody, providerSetting, PromptCacheApi.RESPONSES, streaming = true)
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
             cacheCall?.chunks(chunks)

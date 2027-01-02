@@ -563,6 +563,9 @@
   <string name="search_detail_username">用户名</string>
   <string name="search_page_hint">输入关键词并点击搜索以查找消息</string>
   <string name="search_page_no_results">无结果</string>
+  <string name="search_page_query_too_long">搜索内容最多 %1$d 字，请缩短后重试。</string>
+  <string name="search_page_search_failed">搜索失败，请重试。</string>
+  <string name="search_page_rebuild_failed">重建未完成，原索引已保留。可重新搜索或再次重建。</string>
   <string name="search_page_placeholder">搜索标题和消息内容…</string>
   <string name="search_page_scope_current_assistant">当前助手</string>
   <string name="search_page_scope_all_assistants">所有助手</string>

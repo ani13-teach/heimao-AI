@@ -265,6 +265,14 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
             }
 
             item {
+                AggregateModelTimeoutSetting(
+                    seconds = settings.aggregateModelTimeoutSeconds,
+                    onSave = vm::updateAggregateModelTimeout,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+            }
+
+            item {
                 var maxAttempts by remember(settings.autoRetryMaxAttempts) {
                     mutableIntStateOf(settings.autoRetryMaxAttempts)
                 }

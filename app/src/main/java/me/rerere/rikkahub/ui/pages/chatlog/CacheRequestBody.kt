@@ -4,6 +4,10 @@ import androidx.compose.runtime.Composable
 import me.rerere.ai.provider.CacheReadAssessment
 import me.rerere.ai.provider.CacheWireComparison
 import me.rerere.rikkahub.data.log.ChatLogEntry
+import me.rerere.rikkahub.utils.formatTokenCount
+
+private fun tokenPair(first: Int?, second: Int?): String =
+    "${first?.formatTokenCount() ?: "未报告"} / ${second?.formatTokenCount() ?: "未报告"}"
 
 @Composable
 internal fun CacheRequestBody(entry: ChatLogEntry.CacheRequest) {
@@ -24,16 +28,16 @@ internal fun CacheRequestBody(entry: ChatLogEntry.CacheRequest) {
     request.serverRequestId?.let { DetailRow("服务端请求编号", it) }
     request.errorType?.let { DetailRow("错误类型", it) }
     request.usage?.let { usage ->
-        DetailRow("输入", usage.promptTokens.toString())
-        DetailRow("缓存读取", if (usage.cacheUsageReported == true && usage.cacheReadReported != false) usage.cacheReadTokens.toString() else "未报告")
-        DetailRow("缓存写入", if (usage.cacheWriteReported == true || usage.cacheWriteTokens > 0) usage.cacheWriteTokens.toString() else "未报告")
+        DetailRow("输入", usage.promptTokens.formatTokenCount())
+        DetailRow("缓存读取", if (usage.cacheUsageReported == true && usage.cacheReadReported != false) usage.cacheReadTokens.formatTokenCount() else "未报告")
+        DetailRow("缓存写入", if (usage.cacheWriteReported == true || usage.cacheWriteTokens > 0) usage.cacheWriteTokens.formatTokenCount() else "未报告")
     }
     request.usageObservation?.let { observation ->
         if (observation.inputDecreaseCount > 0) {
             DetailRow("输入用量回落", "${observation.inputDecreaseCount} 次")
-            DetailRow("首次 / 末次输入", "${observation.firstInputTokens} / ${observation.lastInputTokens}")
-            DetailRow("最小 / 最大输入", "${observation.minInputTokens} / ${observation.maxInputTokens}")
-            DetailRow("客户端采用输入", request.usage?.promptTokens?.toString() ?: "未报告")
+            DetailRow("首次 / 末次输入", tokenPair(observation.firstInputTokens, observation.lastInputTokens))
+            DetailRow("最小 / 最大输入", tokenPair(observation.minInputTokens, observation.maxInputTokens))
+            DetailRow("客户端采用输入", request.usage?.promptTokens?.formatTokenCount() ?: "未报告")
         }
     }
     request.assistantContext?.let { assistant ->
@@ -70,7 +74,7 @@ internal fun CacheRequestBody(entry: ChatLogEntry.CacheRequest) {
     request.successfulCacheReference?.let { reference ->
         DetailRow("最近有缓存的成功请求", reference.comparison.previousRequestId.orEmpty())
         DetailRow("距该请求完成", "${reference.elapsedSinceCompletionMillis} ms")
-        DetailRow("该请求缓存读取 / 写入", "${reference.cacheReadTokens} / ${reference.cacheWriteTokens}")
+        DetailRow("该请求缓存读取 / 写入", tokenPair(reference.cacheReadTokens, reference.cacheWriteTokens))
         RequestComparisonBody(reference.comparison)
     }
     request.toolWireEvents.forEach { event ->
@@ -93,8 +97,8 @@ internal fun CacheRequestBody(entry: ChatLogEntry.CacheRequest) {
             else -> "用量更新"
         }
         DetailRow("用量上报 ${event.sequence}", "$source / ${event.elapsedMillis} ms")
-        DetailRow("原始输入 / 输出", "${event.inputTokens ?: "未报告"} / ${event.outputTokens ?: "未报告"}")
-        DetailRow("原始缓存读取 / 写入", "${event.cacheReadTokens ?: "未报告"} / ${event.cacheWriteTokens ?: "未报告"}")
+        DetailRow("原始输入 / 输出", tokenPair(event.inputTokens, event.outputTokens))
+        DetailRow("原始缓存读取 / 写入", tokenPair(event.cacheReadTokens, event.cacheWriteTokens))
         event.responseModel?.let { DetailRow("本次上报模型", it) }
     }
     if (request.usageEventsTruncated) DetailRow("用量上报记录", "共 ${request.usageEventCount} 次，保留最早 32 次和最新 32 次")

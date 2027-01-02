@@ -34,6 +34,7 @@ import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.RetryStatus
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.GenerationIdleTimeoutException
 import me.rerere.ai.provider.GenerationAttemptBudget
 import me.rerere.ai.provider.hasGeneratedContentSince
 import java.io.IOException
@@ -58,6 +59,8 @@ import me.rerere.ai.ui.withToolValidationConclusion
 import me.rerere.ai.ui.withValidationFailure
 import me.rerere.ai.ui.toolValidationRecoveryState
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.transformers.TransformerContext
+import me.rerere.rikkahub.data.ai.transformers.anchoredInjectionMessages
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.MessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.OutputMessageTransformer
@@ -88,6 +91,7 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.aggregateModel
+import me.rerere.rikkahub.data.datastore.aggregateModelTimeoutMillis
 import me.rerere.rikkahub.data.datastore.findProviderForRequest
 import me.rerere.rikkahub.data.log.ChatLogStore
 import me.rerere.rikkahub.data.log.ToolCallInput
@@ -398,8 +402,11 @@ class GenerationHandler(
             // Skip generation if we have approved/denied tool calls to handle
             if (pendingTools.isEmpty()) {
                 val stepBaseline = messages
+                var aggregateResponse = stepBaseline
                 var aggregateOutputStarted = aggregateLocked
                 suspend fun generateForModel(candidate: Model) {
+                    val partialResponse = aggregateResponse.takeIf { aggregate != null && it.hasGeneratedContentSince(stepBaseline) }
+                    val attemptBaseline = if (aggregate != null) aggregateResponse else messages
                     if (aggregate != null) {
                         model = candidate
                         provider = candidate.findProviderForRequest(settings.providers) ?: error("Provider not found")
@@ -412,21 +419,23 @@ class GenerationHandler(
                         settings = if (aggregate != null) settings.copy(
                             chatFailoverEnabled = false,
                         ) else settings,
-                        messages = messages,
+                        messages = if (partialResponse != null) stepBaseline else messages,
+                        partialResponseMessages = partialResponse,
                         additionalContextMessages = additionalContextMessages,
                         sourceConversation = generationContextConversation(
                             sourceConversation, originalMessages.size, messages, responseNodeIds,
                         ),
                         currentBlocks = requestBlocks,
                         onContextBlocksCommitted = { originals, usedBlocks ->
-                            onContextBlocksCommitted(originals, usedBlocks)
+                            onContextBlocksCommitted(retainAggregatePartialResponse(originals, messages.takeIf { partialResponse != null }), usedBlocks)
                             requestBlocks = usedBlocks
                         },
                         onUpdateMessages = { updated ->
-                            if (aggregate != null && updateAggregateAttemptStatus(updated, stepBaseline, processingStatus)) {
+                            if (aggregate != null && updateAggregateAttemptStatus(updated, attemptBaseline, processingStatus)) {
                                 aggregateOutputStarted = true
                             }
-                            val routed = if (aggregate != null) markAggregateResponse(updated, stepBaseline, aggregate.id, model.id) else updated
+                            val routed = if (aggregate != null) markAggregateResponse(updated, attemptBaseline, aggregate.id, model.id) else updated
+                            aggregateResponse = routed
                             messages = routed.transformLatestResponse { latest ->
                                 latest.transforms(
                                     transformers = outputTransformers,
@@ -484,12 +493,16 @@ class GenerationHandler(
                 if (aggregate != null) {
                     try {
                         runWithAggregateModels(
-                            candidates = if (aggregateLocked) listOf(model) else aggregateAttempts,
+                            candidates = if (aggregateLocked) aggregateTimeoutCandidates(model, aggregatePlan!!.models) else aggregateAttempts,
                             skipped = aggregatePlan!!.skipped,
                             outputStarted = { aggregateOutputStarted },
                             label = { candidate -> "${candidate.findProviderForRequest(settings.providers)?.name} / ${candidate.modelId}" },
+                            resumeAfterTimeout = true,
                         ) { candidate ->
-                            messages = stepBaseline
+                            if (!aggregateResponse.hasGeneratedContentSince(stepBaseline)) {
+                                messages = stepBaseline
+                                aggregateResponse = stepBaseline
+                            }
                             val index = aggregate.modelIds.indexOf(candidate.id) + 1
                             processingStatus.value = "正在尝试第 $index 个模型：${candidate.findProviderForRequest(settings.providers)?.name} / ${candidate.modelId}"
                             try { generateForModel(candidate) } finally { processingStatus.value = null }
@@ -937,6 +950,7 @@ class GenerationHandler(
         transformers: List<MessageTransformer>,
         model: Model,
         aggregateRequest: Boolean = false,
+        partialResponseMessages: List<UIMessage>? = null,
         providerImpl: Provider<ProviderSetting>,
         provider: ProviderSetting,
         routePrimary: Model,
@@ -978,6 +992,7 @@ class GenerationHandler(
             }
         }
         var requestTimeline: MemoryTimeline? = null
+        var requestPromptTimeline: PromptContextTimeline? = null
         suspend fun buildContextPrompt(blocks: List<ContextBlock>): LogicalPrompt {
             val safeBlocks = memorySafeContextBlocks(messages, blocks, memoryMode)
             val timeline = if (memoryMode == MemoryMode.ORDINARY && messages.isNotEmpty()) {
@@ -987,18 +1002,30 @@ class GenerationHandler(
                 )
             } else null
             requestTimeline = timeline
+            val injections = anchoredInjectionMessages(
+                TransformerContext(context, model, assistant, settings, conversationModeInjectionIds),
+                projectContextBlocks(timeline?.messages ?: messages, safeBlocks), transformers,
+            )
+            val promptTimeline = preparePromptContextTimeline(
+                messages = timeline?.messages ?: messages,
+                bottomInjections = injections.bottom,
+                depthInjections = injections.depth,
+                references = additionalContextMessages.map { it.withoutCodemodeTrace() },
+                scope = "${sourceConversation.assistantId}:${sourceConversation.id}",
+                contextKey = safeBlocks.map { it.id.toString() }.sorted().joinToString(":"),
+            )
             val transformed = transformContextBlockInput(buildList {
                 add(UIMessage.system(prompt = stableSystemPrompt).copy(isSynthetic = true))
-                addAll(timeline?.messages ?: messages)
+                addAll(promptTimeline.messages)
             }, safeBlocks) { projected ->
                 val videoMessages = projectChatVideoContext(projected, enabled = tools.any { it.name == "read_video" })
-                val timelineMessages = timeline?.let { projectMemoryTimeline(videoMessages, it) } ?: videoMessages
-                val requestMessages = if (aggregateRequest) aggregateRequestMessages(timelineMessages, model.id) else timelineMessages
+                val anchoredMessages = projectPromptContextTimeline(videoMessages, promptTimeline, timeline)
+                val requestMessages = if (aggregateRequest) aggregateRequestMessages(anchoredMessages, model.id) else anchoredMessages
                 val contextMessages = projectChatImageContext(projectWebSearchContent(
                     requestMessages.map { it.withoutCodemodeTrace() },
                 ), supportsImages = me.rerere.ai.provider.Modality.IMAGE in model.inputModalities)
                 val input = projectMemoryMessages(contextMessages, memoryMode)
-                val immutable = timeline?.immutableMessages.orEmpty()
+                val immutable = timeline?.immutableMessages.orEmpty() + promptTimeline.immutableMessages
                 input.transforms(
                     transformers = transformers,
                     context = context,
@@ -1009,15 +1036,22 @@ class GenerationHandler(
                     processingStatus = processingStatus,
                     workspaceId = workspaceId,
                     workspaceCwd = workspaceCwd,
+                    anchoredPromptInjections = true,
                 ).map { immutable[it.id] ?: it }
             }
-            val systemMessages = transformed.filter { it.role == MessageRole.SYSTEM }
+            val systemTimeline = prepareSystemPromptTimeline(
+                promptTimeline.capture(transformed), transformed,
+                "${sourceConversation.assistantId}:${sourceConversation.id}",
+                safeBlocks.map { it.id.toString() }.sorted().joinToString(":"),
+            )
+            requestPromptTimeline = systemTimeline.timeline
+            val systemMessages = systemTimeline.system
             return buildMemoryGenerationPrompt(
                 memoryMode = memoryMode,
                 tools = visibleTools,
                 stableSystems = systemMessages.ifEmpty { listOf(UIMessage.system(stableSystemPrompt)) },
-                conversationMessages = transformed.filter { it.role != MessageRole.SYSTEM },
-                additionalContextMessages = additionalContextMessages.map { it.withoutCodemodeTrace() },
+                conversationMessages = systemTimeline.messages.filter { it.role != MessageRole.SYSTEM },
+                additionalContextMessages = emptyList(),
                 memorySnapshot = memorySnapshot,
                 claudeMemoryCacheBlocks = null,
                 memoryDelta = emptyList(),
@@ -1049,7 +1083,7 @@ class GenerationHandler(
             },
         )
         val usedBlocks = compaction.activeBlocks
-        val requestOriginals = requestTimeline?.messages ?: messages
+        val requestOriginals = requestPromptTimeline?.messages ?: requestTimeline?.messages ?: messages
         val committedPrompt = committedContextBlockPrompt(
             compaction.prompt, requestOriginals, usedBlocks, onContextBlocksCommitted,
         )
@@ -1075,6 +1109,12 @@ class GenerationHandler(
                 addAll(model.customBodies)
             },
             logicalPrompt = committedPrompt,
+            cacheSamplingContext = me.rerere.ai.provider.CacheSamplingContext(
+                sessionId = cacheSessionKey,
+                kind = if (committedPrompt.currentToolLoop.isEmpty()) me.rerere.ai.provider.CacheSampleKind.CHAT
+                    else me.rerere.ai.provider.CacheSampleKind.TOOL,
+                continuous = committedPrompt.history.isNotEmpty(),
+            ),
             openAiSessionId = cacheSessionKey,
             onPromptCacheSnapshot = if (chatLogStore.cacheDiagnosticsEnabled) { snapshot -> cacheSnapshot = snapshot } else null,
             cacheDiagnostics = cacheDiagnostics,
@@ -1124,6 +1164,8 @@ class GenerationHandler(
                     params = actualParams,
                     responseMessages = baselineMessages,
                     retryPolicy = policy,
+                    idleTimeoutMillis = if (aggregateRequest) settings.aggregateModelTimeoutMillis else null,
+                    partialResponseMessages = partialResponseMessages,
                     resumeOnRetry = settings.autoRetryResumeEnabled,
                     attemptBudget = budget,
                     retryAllowed = { if (aggregateRequest) outputStarted else !failoverActive || outputStarted ||
@@ -1155,7 +1197,7 @@ class GenerationHandler(
                 )
                 return result
             } catch (error: Exception) {
-                if (aggregateRequest && error !is CancellationException) {
+                if (aggregateRequest && error !is CancellationException && error !is GenerationIdleTimeoutException) {
                     throw IOException(error.message ?: "模型请求失败", error)
                 }
                 throw error

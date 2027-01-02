@@ -49,7 +49,7 @@ internal fun prepareRetryContinuation(
     val retainedParts = received.map { part ->
         if (part is UIMessagePart.Reasoning) {
             part.copy(metadata = JsonObject(mapOf("retry_interrupted" to JsonPrimitive(true))))
-        } else part
+        } else if (part is UIMessagePart.Text) part.copy(metadata = null) else part
     }
     val retained = last.copy(parts = originalParts + retainedParts, finishedAt = null).finishReasoning()
     return RetryContinuation(partial.dropLast(1) + retained, suffix)

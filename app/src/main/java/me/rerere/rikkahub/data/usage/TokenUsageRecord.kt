@@ -60,21 +60,18 @@ data class UsageTotals(
     val outputTokens: Long = 0,
     val cacheTokens: Long = 0,
     val totalTokens: Long = 0,
-    val cacheInputTokens: Long = 0,
-    val reportedCacheTokens: Long = 0,
     val firstTokenTotalMs: Long = 0,
     val firstTokenSamples: Long = 0,
 ) {
     val cacheHitRate: Double?
-        get() = if (cacheInputTokens > 0) reportedCacheTokens.toDouble() / cacheInputTokens else null
+        get() = if (inputTokens > 0 && cacheReports > 0) cacheTokens.toDouble() / inputTokens else null
     val averageFirstTokenMs: Double?
         get() = if (firstTokenSamples > 0) firstTokenTotalMs.toDouble() / firstTokenSamples else null
 
     operator fun plus(other: UsageTotals) = UsageTotals(
         requests + other.requests, usageReports + other.usageReports, cacheReports + other.cacheReports,
         inputTokens + other.inputTokens, outputTokens + other.outputTokens, cacheTokens + other.cacheTokens,
-        totalTokens + other.totalTokens, cacheInputTokens + other.cacheInputTokens,
-        reportedCacheTokens + other.reportedCacheTokens, firstTokenTotalMs + other.firstTokenTotalMs,
+        totalTokens + other.totalTokens, firstTokenTotalMs + other.firstTokenTotalMs,
         firstTokenSamples + other.firstTokenSamples,
     )
 }

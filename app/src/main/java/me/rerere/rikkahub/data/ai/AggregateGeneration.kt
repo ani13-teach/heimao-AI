@@ -5,6 +5,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.GenerationIdleTimeoutException
 import me.rerere.ai.provider.hasGeneratedContentSince
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
@@ -107,6 +108,17 @@ internal fun aggregateRequestMessages(messages: List<UIMessage>, modelId: Uuid):
     }
 }
 
+internal fun aggregateTimeoutCandidates(current: Model, configured: List<Model>): List<Model> =
+    listOf(current) + configured.dropWhile { it.id != current.id }.drop(1)
+
+internal fun retainAggregatePartialResponse(
+    originals: List<UIMessage>, partial: List<UIMessage>?,
+): List<UIMessage> {
+    val response = partial?.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT } ?: return originals
+    val index = originals.indexOfLast { it.id == response.id }
+    return if (index < 0) originals + response else originals.toMutableList().apply { set(index, response) }
+}
+
 internal fun canSwitchAggregateModel(error: Throwable): Boolean =
     canSwitchChatRoute(error) || error is SerializationException ||
         error is HttpException && error.status in setOf(400, 413, 422)
@@ -116,16 +128,24 @@ internal suspend fun <R> runWithAggregateModels(
     skipped: List<String> = emptyList(),
     outputStarted: () -> Boolean,
     label: (Model) -> String,
+    resumeAfterTimeout: Boolean = false,
     attempt: suspend (Model) -> R,
 ): R {
     val failures = skipped.toMutableList()
     var lastFailure: Throwable? = null
+    var continuing = false
+    val timedOutModels = mutableSetOf<Uuid>()
     for (candidate in candidates) {
+        if (candidate.id in timedOutModels) continue
         try {
             return attempt(candidate)
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
-            if (outputStarted() || !canSwitchAggregateModel(error)) throw error
+            if (resumeAfterTimeout && error is GenerationIdleTimeoutException) {
+                continuing = true
+                timedOutModels += candidate.id
+            }
+            if ((outputStarted() && !continuing) || !canSwitchAggregateModel(error)) throw error
             failures += "${label(candidate)}：${error.message.orEmpty().take(300)}"
             lastFailure = error
         }

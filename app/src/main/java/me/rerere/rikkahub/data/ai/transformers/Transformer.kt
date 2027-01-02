@@ -17,6 +17,7 @@ class TransformerContext(
     val processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
     val workspaceId: String? = null,
     val workspaceCwd: String? = null,
+    val anchoredPromptInjections: Boolean = false,
 )
 
 interface MessageTransformer {
@@ -71,6 +72,7 @@ suspend fun List<UIMessage>.transforms(
     processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
     workspaceId: String? = null,
     workspaceCwd: String? = null,
+    anchoredPromptInjections: Boolean = false,
 ): List<UIMessage> {
     val ctx = TransformerContext(
         context = context,
@@ -81,6 +83,7 @@ suspend fun List<UIMessage>.transforms(
         processingStatus = processingStatus,
         workspaceId = workspaceId,
         workspaceCwd = workspaceCwd,
+        anchoredPromptInjections = anchoredPromptInjections,
     )
     return transformers.fold(this) { acc, transformer ->
         transformer.transform(ctx, acc)

@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +30,7 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Archive02
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.rikkahub.R
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun SwipeableProviderItem(
@@ -41,6 +43,7 @@ internal fun SwipeableProviderItem(
     onClick: () -> Unit,
 ) {
     val dismissState = rememberSwipeToDismissBoxState()
+    val scope = rememberCoroutineScope()
     var pendingAction by remember(provider.id) { mutableStateOf<SwipeToDismissBoxValue?>(null) }
     val isArchiving = pendingAction == SwipeToDismissBoxValue.EndToStart
 
@@ -111,8 +114,11 @@ internal fun SwipeableProviderItem(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    pendingAction = null
-                    if (isArchiving) onArchive?.invoke() else onDelete()
+                    scope.launch {
+                        dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+                        pendingAction = null
+                        if (isArchiving) onArchive?.invoke() else onDelete()
+                    }
                 }) {
                     Text(if (isArchiving) "归档" else stringResource(R.string.delete))
                 }

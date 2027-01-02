@@ -7,6 +7,8 @@ import androidx.paging.PagingSource
 import androidx.paging.map
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -547,35 +549,24 @@ class ConversationRepository(
         nodeId: Uuid,
         messageId: Uuid,
         radius: Int,
-    ): List<UIMessage> {
-        require(radius in 0..5) { "radius must be between 0 and 5" }
-        val conversation = conversationDAO.getConversationById(conversationId.toString())
-            ?: error("Conversation not found")
-        require(conversation.assistantId == assistantId.toString()) {
-            "Conversation does not belong to the current assistant"
-        }
-        val node = messageNodeDAO.getNodeByIdOfConversation(
-            nodeId = nodeId.toString(),
-            conversationId = conversationId.toString(),
-        ) ?: error("Conversation message node not found")
-        val messages = JsonInstant.decodeFromString<List<UIMessage>>(node.messages)
-        val index = messages.indexOfFirst { it.id == messageId }
-        require(index >= 0) { "Conversation message not found" }
-        val start = (index - radius).coerceAtLeast(0)
-        val endExclusive = (index + radius + 1).coerceAtMost(messages.size)
-        return messages.subList(start, endExclusive)
-    }
+    ): List<UIMessage> = database.readConversationMessageWindow(
+        assistantId, conversationId, nodeId, messageId, radius,
+    )
 
     suspend fun rebuildAllIndexes(onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }) {
-        messageFtsManager.deleteAll()
-        val allIds = conversationDAO.getAllIds()
-        val total = allIds.size
-        allIds.forEachIndexed { index, id ->
-            val entity = conversationDAO.getConversationById(id) ?: return@forEachIndexed
-            val nodes = loadMessageNodes(entity.id)
-            val conversation = conversationEntityToConversation(entity, nodes)
-            messageFtsManager.indexConversation(conversation)
-            onProgress(index + 1, total)
+        database.withTransaction {
+            messageFtsManager.deleteAll()
+            val allIds = conversationDAO.getAllIds()
+            val total = allIds.size
+            allIds.forEachIndexed { index, id ->
+                currentCoroutineContext().ensureActive()
+                val entity = conversationDAO.getConversationById(id) ?: return@forEachIndexed
+                val nodes = loadMessageNodes(entity.id)
+                val conversation = conversationEntityToConversation(entity, nodes)
+                messageFtsManager.indexConversation(conversation)
+                onProgress(index + 1, total)
+            }
+            currentCoroutineContext().ensureActive()
         }
     }
 

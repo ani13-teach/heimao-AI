@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.backup
 
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,6 +18,7 @@ import me.rerere.rikkahub.data.sync.webdav.WebDavBackupItem
 import me.rerere.rikkahub.data.sync.webdav.WebDavSync
 import me.rerere.rikkahub.data.sync.S3BackupItem
 import me.rerere.rikkahub.data.sync.S3Sync
+import me.rerere.rikkahub.data.sync.LocalBackupExport
 import me.rerere.rikkahub.data.workspace.BackupPasswordSlot
 import me.rerere.rikkahub.data.workspace.BackupPasswordStore
 import me.rerere.rikkahub.data.workspace.WorkspaceArchiveInspection
@@ -34,6 +36,7 @@ class BackupVM(
     private val conversationRepository: ConversationRepository,
     private val workspaceArchiveService: WorkspaceArchiveService,
     private val backupPasswordStore: BackupPasswordStore,
+    private val localBackupExport: LocalBackupExport,
 ) : ViewModel() {
     val settings = settingsStore.settingsFlow.stateIn(
         scope = viewModelScope,
@@ -108,14 +111,11 @@ class BackupVM(
         webDavSync.deleteBackupFile(settings.value.webDavConfig, item)
     }
 
-    suspend fun exportToFile(): File {
-        val file = workspaceArchiveService.createBackupFile(
-            includeDatabase = true,
-            includeFiles = true,
-        )
-        recordBackupTime()
-        return file
-    }
+    val localExportState = localBackupExport.state
+
+    fun exportToFile(target: Uri) = localBackupExport.start(target)
+
+    fun consumeExportResult(result: UiState<Unit>) = localBackupExport.consumeResult(result)
 
     fun inspectLocalBackup(file: File): WorkspaceArchiveInspection =
         workspaceArchiveService.inspectBackupFile(file)

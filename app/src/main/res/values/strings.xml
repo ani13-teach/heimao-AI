@@ -580,6 +580,9 @@
   <string name="search_detail_username">Username</string>
   <string name="search_page_hint">Enter keywords and press Search to find messages</string>
   <string name="search_page_no_results">No results</string>
+  <string name="search_page_query_too_long">Use up to %1$d characters to search. Shorten your query and try again.</string>
+  <string name="search_page_search_failed">Search failed. Please try again.</string>
+  <string name="search_page_rebuild_failed">Index rebuild failed. The previous index is unchanged. Search again or retry rebuilding.</string>
   <string name="search_page_placeholder">Search titles and message content…</string>
   <string name="search_page_scope_current_assistant">Current assistant</string>
   <string name="search_page_scope_all_assistants">All assistants</string>

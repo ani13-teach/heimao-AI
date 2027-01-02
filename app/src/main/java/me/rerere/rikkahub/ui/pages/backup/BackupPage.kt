@@ -63,17 +63,17 @@ fun BackupPage(vm: BackupVM = koinViewModel()) {
                 Tab(
                     selected = pagerState.currentPage == 0,
                     onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
-                    text = { Text(stringResource(R.string.backup_page_webdav_backup)) }
+                    text = { Text(stringResource(R.string.backup_page_import_export)) }
                 )
                 Tab(
                     selected = pagerState.currentPage == 1,
                     onClick = { scope.launch { pagerState.animateScrollToPage(1) } },
-                    text = { Text(stringResource(R.string.backup_page_s3_backup)) }
+                    text = { Text(stringResource(R.string.backup_page_webdav_backup)) }
                 )
                 Tab(
                     selected = pagerState.currentPage == 2,
                     onClick = { scope.launch { pagerState.animateScrollToPage(2) } },
-                    text = { Text(stringResource(R.string.backup_page_import_export)) }
+                    text = { Text(stringResource(R.string.backup_page_s3_backup)) }
                 )
                 Tab(
                     selected = pagerState.currentPage == 3,
@@ -90,15 +90,15 @@ fun BackupPage(vm: BackupVM = koinViewModel()) {
             ) { page ->
                 when (page) {
                     0 -> {
-                        WebDavTab(vm = vm)
+                        ImportExportTab(vm = vm)
                     }
 
                     1 -> {
-                        S3Tab(vm = vm)
+                        WebDavTab(vm = vm)
                     }
 
                     2 -> {
-                        ImportExportTab(vm = vm)
+                        S3Tab(vm = vm)
                     }
 
                     3 -> {

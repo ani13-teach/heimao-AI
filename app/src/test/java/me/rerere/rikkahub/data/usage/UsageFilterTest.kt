@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.usage
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -22,18 +23,25 @@ class UsageFilterTest {
     }
 
     @Test
-    fun `ratios and latency are weighted by their actual samples`() {
+    fun `cache rate includes all input tokens while latency uses timed samples`() {
         val first = UsageTotals(requests = 2, usageReports = 1, cacheReports = 1, inputTokens = 100,
-            cacheInputTokens = 100, reportedCacheTokens = 100, firstTokenTotalMs = 100, firstTokenSamples = 1)
+            cacheTokens = 100, firstTokenTotalMs = 100, firstTokenSamples = 1)
         val second = UsageTotals(requests = 3, usageReports = 3, cacheReports = 1, inputTokens = 9000,
-            cacheInputTokens = 900, reportedCacheTokens = 0, firstTokenTotalMs = 900, firstTokenSamples = 3)
+            cacheTokens = 0, firstTokenTotalMs = 900, firstTokenSamples = 3)
         val total = usageRows(listOf(group("p", "a", first), group("p", "b", second)), UsageGrouping.PROVIDER).single().totals
-        assertEquals(0.1, total.cacheHitRate!!, 0.00001)
+        assertEquals(100.0 / 9100, total.cacheHitRate!!, 0.00001)
         assertEquals(250.0, total.averageFirstTokenMs!!, 0.00001)
         assertEquals(9100L, total.inputTokens)
         assertEquals(5L, total.requests)
         assertNull(UsageTotals().cacheHitRate)
         assertNull(UsageTotals().averageFirstTokenMs)
+    }
+
+    @Test
+    fun `cache reporting distinguishes an unknown rate from a measured zero`() {
+        assertNull(UsageTotals(inputTokens = 100).cacheHitRate)
+        assertEquals(0.0, UsageTotals(inputTokens = 100, cacheReports = 1).cacheHitRate!!, 0.0)
+        assertEquals(0.06, UsageTotals(inputTokens = 10000, cacheTokens = 600, cacheReports = 1).cacheHitRate!!, 0.000001)
     }
 
     @Test
@@ -48,7 +56,29 @@ class UsageFilterTest {
     }
 
     @Test
-    fun `provider options rank period totals across models and retain zero and removed providers`() {
+    fun `last 24 hours crosses midnight and keeps a fixed duration across daylight saving`() {
+        val range = UsageDateRange(last24Hours = true)
+        val now = Instant.parse("2026-03-08T16:01:00Z")
+        val expected = Instant.parse("2026-03-07T16:01:00Z").toEpochMilli() to now.toEpochMilli()
+
+        assertEquals(expected, range.bounds(ZoneId.of("Asia/Shanghai"), now))
+        assertEquals(expected, range.bounds(ZoneId.of("America/New_York"), now))
+        assertEquals(24 * 60 * 60 * 1000L, expected.second - expected.first)
+        assertEquals(
+            Instant.parse("2026-03-07T17:01:00Z").toEpochMilli() to Instant.parse("2026-03-08T17:01:00Z").toEpochMilli(),
+            range.bounds(now = now.plusSeconds(3600)),
+        )
+        assertNotEquals(UsageDateRange(), range)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `last 24 hours cannot also specify calendar dates`() {
+        val date = LocalDate.of(2026, 3, 8)
+        UsageDateRange(date, date, last24Hours = true)
+    }
+
+    @Test
+    fun `provider options rank configured providers by period totals and exclude removed providers`() {
         val configured = listOf(UsageOption("a", "A", "a.example"), UsageOption("z", "Z"), UsageOption("empty", "Empty"))
         val groups = listOf(
             group("a", "one", UsageTotals(usageReports = 1, totalTokens = 60)),
@@ -57,14 +87,25 @@ class UsageFilterTest {
             group("removed", totals = UsageTotals(usageReports = 1, totalTokens = 500)),
         )
         val options = usageProviderOptions(configured, groups)
-        assertEquals(listOf("removed", "a", "z", "empty"), options.map { it.id })
-        assertEquals(listOf(500L, 110L, 100L, 0L), options.map { it.tokens })
-        assertEquals("A", options[1].label)
-        assertEquals("a.example", options[1].detail)
-        assertEquals("已移除的供应商", options[0].detail)
+        assertEquals(listOf("a", "z", "empty"), options.map { it.id })
+        assertEquals(listOf(110L, 100L, 0L), options.map { it.tokens })
+        assertEquals("A", options[0].label)
+        assertEquals("a.example", options[0].detail)
+        assertEquals(4, groups.size)
+        assertEquals(710L, groups.fold(UsageTotals()) { total, group -> total + group.totals }.totalTokens)
         val nextPeriod = listOf(group("z", totals = UsageTotals(usageReports = 1, totalTokens = 200)))
         assertEquals(listOf("z", "a", "empty"), usageProviderOptions(configured, nextPeriod).map { it.id })
         assertEquals(listOf("a", "empty", "z"), usageProviderOptions(configured, emptyList()).map { it.id })
+    }
+
+    @Test
+    fun `removed providers are excluded by id even when their names match configured providers`() {
+        val historical = group("removed", totals = UsageTotals(usageReports = 1, totalTokens = 500))
+            .copy(providerName = "Same")
+        val configured = listOf(UsageOption("current", "Same"))
+
+        assertEquals(listOf(UsageOption("current", "Same", tokens = 0)), usageProviderOptions(configured, listOf(historical)))
+        assertTrue(usageProviderOptions(emptyList(), listOf(historical)).isEmpty())
     }
 
     @Test

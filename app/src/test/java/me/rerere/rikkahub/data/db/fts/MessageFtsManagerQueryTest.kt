@@ -15,7 +15,7 @@ class MessageFtsManagerQueryTest {
             limit = 12,
         )
 
-        assertEquals(listOf("project", 12), statement.args)
+        assertEquals(listOf("project", 12), statement.args.drop(2))
         assertFalse(statement.sql.contains("assistant_id = ?"))
         assertFalse(statement.sql.contains("ROW_NUMBER()"))
         assertTrue(statement.sql.contains("LIMIT ?"))
@@ -31,7 +31,7 @@ class MessageFtsManagerQueryTest {
             limit = 7,
         )
 
-        assertEquals(listOf("project", "assistant-a", "conversation-current", 7), statement.args)
+        assertEquals(listOf("project", "assistant-a", "conversation-current", 7), statement.args.drop(2))
         assertTrue(statement.sql.contains("conversationentity.id = message_fts.conversation_id"))
         assertTrue(statement.sql.contains("conversationentity.assistant_id = ?"))
         assertTrue(statement.sql.contains("message_fts.conversation_id != ?"))
@@ -49,8 +49,8 @@ class MessageFtsManagerQueryTest {
             includeTitles = true,
         )
 
-        assertEquals(listOf("project", "assistant-a", "project", "assistant-a", 12), statement.args)
-        assertEquals(5, statement.sql.count { it == '?' })
+        assertEquals(listOf("project", "assistant-a", "project", "assistant-a", 12), statement.args.drop(2))
+        assertEquals(7, statement.sql.count { it == '?' })
         assertTrue(statement.sql.contains("message_fts.text MATCH jieba_query(?)"))
         assertTrue(statement.sql.contains("conversationentity.title LIKE '%' || ? || '%'"))
         assertTrue(statement.sql.contains("WITH body_matches AS MATERIALIZED"))
@@ -70,7 +70,7 @@ class MessageFtsManagerQueryTest {
             includeTitles = true,
         )
 
-        assertEquals(listOf("中文", "中文", 9), statement.args)
+        assertEquals(listOf("中文", "中文", 9), statement.args.drop(2))
         assertFalse(statement.sql.contains("assistant_id = ?"))
         assertTrue(statement.sql.contains("ORDER BY update_at ASC, search_rank"))
     }
@@ -95,6 +95,41 @@ class MessageFtsManagerQueryTest {
             sort = MessageSearchSort.RELEVANCE,
             assistantId = "assistant-a",
         )
+    }
+
+    @Test
+    fun `query length accepts the boundary and rejects oversized input`() {
+        assertEquals(
+            "a".repeat(MAX_MESSAGE_SEARCH_QUERY_LENGTH),
+            buildMessageSearchStatement(
+                keyword = "a".repeat(MAX_MESSAGE_SEARCH_QUERY_LENGTH),
+                sort = MessageSearchSort.RELEVANCE,
+                assistantId = null,
+            ).args[2],
+        )
+        assertTrue(runCatching {
+            buildMessageSearchStatement(
+                keyword = "a".repeat(MAX_MESSAGE_SEARCH_QUERY_LENGTH + 1),
+                sort = MessageSearchSort.RELEVANCE,
+                assistantId = null,
+            )
+        }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun `title patterns escape literal SQL wildcard and escape characters`() {
+        val statement = buildMessageSearchStatement(
+            keyword = "model_v2 100% C:\\work",
+            sort = MessageSearchSort.RELEVANCE,
+            assistantId = null,
+            includeTitles = true,
+        )
+        assertEquals("model_v2 100% C:\\work", statement.args[2])
+        assertEquals("model\\_v2 100\\% C:\\\\work", statement.args[3])
+        assertTrue(statement.sql.contains("ESCAPE '\\'"))
+        assertEquals(statement.highlightStart, statement.args[0])
+        assertEquals(statement.highlightEnd, statement.args[1])
+        assertTrue(statement.highlightStart != statement.highlightEnd)
     }
 
     @Test(expected = IllegalArgumentException::class)

@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import me.rerere.rikkahub.data.log.ChatLogEntry
+import me.rerere.rikkahub.utils.formatTokenCount
 
 @Composable
 internal fun ReasoningRequestBody(entry: ChatLogEntry.ReasoningRequest) {
@@ -48,7 +49,7 @@ internal fun ReasoningRequestBody(entry: ChatLogEntry.ReasoningRequest) {
     DetailRow("返回模型", trace.responseModels.joinToString("、").ifEmpty { "未报告" })
     DetailRow("返回编号", trace.responseIds.joinToString("、").ifEmpty { "未报告" })
     DetailRow("结束原因", trace.finishReasons.joinToString("、").ifEmpty { "未报告" })
-    DetailRow("思考 token", trace.thoughtTokens?.toString() ?: "未报告")
+    DetailRow("思考 token", trace.thoughtTokens?.formatTokenCount() ?: "未报告")
     DetailRow("应用读到的思考字符数", trace.parsedReasoningChars.toString())
     DetailRow("应用读到的正文长度", trace.parsedTextChars.toString())
     DetailRow("接口思考字段", trace.reasoningFields.joinToString("\n").ifEmpty { "未返回" })

@@ -17,19 +17,23 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.navigation3.runtime.NavKey
+import androidx.test.platform.app.InstrumentationRegistry
 import com.dokar.sonner.rememberToasterState
 import kotlinx.coroutines.Dispatchers
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.setProviderArchived
 import me.rerere.rikkahub.ui.context.LocalNavController
@@ -112,7 +116,8 @@ class ProviderArchiveInstrumentedTest {
         showPage()
         compose.onNode(hasClickAction() and hasText(active.name)).performTouchInput { swipeLeft() }
         compose.onNodeWithText("确认归档").assertIsDisplayed()
-        compose.onNodeWithText("取消").performClick()
+        val cancel = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.cancel)
+        compose.onNodeWithText(cancel).performClick()
         compose.runOnIdle { assertEquals(before, current.providers) }
         compose.onNode(hasClickAction() and hasText(active.name)).performTouchInput { swipeLeft() }
         compose.onNodeWithText("归档", substring = false).performClick()
@@ -125,6 +130,14 @@ class ProviderArchiveInstrumentedTest {
         }
         compose.onNode(hasClickAction() and hasText(active.name)).performTouchInput { swipeLeft() }
         compose.onNodeWithText("确认归档").assertDoesNotExist()
+        compose.onAllNodesWithText("恢复")[0].performClick()
+        compose.onNodeWithText("当前").performClick()
+        compose.onNodeWithText(active.name).assertIsDisplayed()
+        compose.onNode(isDialog()).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(before, current.providers) }
+        compose.onNode(hasClickAction() and hasText(active.name)).performTouchInput { swipeLeft() }
+        compose.onNodeWithText("确认归档").assertIsDisplayed()
+        compose.onNodeWithText(cancel).performClick()
     }
 
     @Test

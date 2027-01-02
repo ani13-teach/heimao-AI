@@ -20,6 +20,8 @@ Built with Jetpack Compose, Kotlin, and follows Material Design 3 principles.
 
 ## Build, Test, and Development Commands
 
+- 用户要求“快速打包”时跳过测试、设备回归及 lint，直接构建正式签名 Release，保留必要的包体核对；打包完成后默认将本次正式 APK 上传到夸克网盘已授权目录 `pi upload`，无须再次确认。版本递增、上传例外与受阻处理见 [AGENT.md](AGENT.md) 第 6 节。
+
 ```bash
 git diff --check
 ./gradlew :app:assembleRelease   # 仅在要求正式安装包时；需要签名配置及 app/google-services.json

@@ -15,6 +15,7 @@ import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dokar.sonner.ToastType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -35,9 +37,10 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.StickyHeader
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.data.sync.copyBackupStream
 import me.rerere.rikkahub.ui.pages.backup.BackupVM
+import me.rerere.rikkahub.utils.UiState
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -48,44 +51,32 @@ fun ImportExportTab(vm: BackupVM) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val resources = LocalResources.current
-    var isExporting by remember { mutableStateOf(false) }
+    val exportState by vm.localExportState.collectAsStateWithLifecycle()
+    val isExporting = exportState is UiState.Loading
     var isRestoring by remember { mutableStateOf(false) }
     var importType by remember { mutableStateOf("local") }
     val busy = isExporting || isRestoring
 
-    fun startExport(targetUri: Uri) {
-        if (isExporting || isRestoring) return
-        isExporting = true
-        scope.launch {
-            var exportFile: File? = null
-            try {
-                val generatedFile = vm.exportToFile()
-                exportFile = generatedFile
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(targetUri)?.use { outputStream ->
-                        FileInputStream(generatedFile).use { inputStream ->
-                            copyBackupStream(inputStream, outputStream)
-                        }
-                    } ?: error("Unable to open selected export destination")
-                }
+    LaunchedEffect(exportState) {
+        when (val result = exportState) {
+            is UiState.Success -> {
                 toaster.show(resources.getString(R.string.backup_page_backup_success), type = ToastType.Success)
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                error.printStackTrace()
+                vm.consumeExportResult(result)
+            }
+            is UiState.Error -> {
                 toaster.show(
-                    resources.getString(R.string.backup_page_backup_failed, error.message ?: ""),
+                    resources.getString(R.string.backup_page_backup_failed, result.error.message ?: ""),
                     type = ToastType.Error,
                 )
-            } finally {
-                try {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        exportFile?.let(::cleanupTemporaryFile)
-                    }
-                } finally {
-                    isExporting = false
-                }
+                vm.consumeExportResult(result)
             }
+            else -> Unit
         }
+    }
+
+    fun startExport(targetUri: Uri) {
+        if (busy) return
+        vm.exportToFile(targetUri)
     }
 
     fun startLocalRestore(sourceUri: Uri) {

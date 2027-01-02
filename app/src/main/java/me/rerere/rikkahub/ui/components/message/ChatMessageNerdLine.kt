@@ -24,7 +24,7 @@ import me.rerere.hugeicons.stroke.Download04
 import me.rerere.hugeicons.stroke.Upload02
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.ui.context.LocalSettings
-import me.rerere.rikkahub.utils.formatNumber
+import me.rerere.rikkahub.utils.formatCompactTokens
 import me.rerere.rikkahub.utils.toFixed
 import java.time.Duration
 
@@ -59,11 +59,11 @@ fun ChatMessageNerdLine(
                             )
                         },
                         content = {
-                            Text(text = "${usage.promptTokens.formatNumber()} tokens")
+                            Text(text = "${usage.promptTokens.formatCompactTokens()} tokens")
                             // Cached tokens
                             if (usage.cachedTokens > 0) {
                                 Text(
-                                    text = "(${message.usage?.cachedTokens?.formatNumber() ?: "0"} cached)"
+                                    text = "(${usage.cachedTokens.formatCompactTokens()} cached)"
                                 )
                             }
                         }
@@ -78,7 +78,7 @@ fun ChatMessageNerdLine(
                             )
                         },
                         content = {
-                            Text(text = "${usage.completionTokens.formatNumber()} tokens")
+                            Text(text = "${usage.completionTokens.formatCompactTokens()} tokens")
                         }
                     )
                     // TPS

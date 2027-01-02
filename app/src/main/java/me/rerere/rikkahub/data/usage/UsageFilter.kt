@@ -1,16 +1,27 @@
 package me.rerere.rikkahub.data.usage
 
+import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-data class UsageDateRange(val start: LocalDate? = null, val end: LocalDate? = null) {
+data class UsageDateRange(
+    val start: LocalDate? = null,
+    val end: LocalDate? = null,
+    val last24Hours: Boolean = false,
+) {
     init {
         require((start == null && end == null) || (start != null && end != null && !end.isBefore(start)))
+        require(!last24Hours || (start == null && end == null))
     }
 
-    fun bounds(zone: ZoneId = ZoneId.systemDefault()): Pair<Long, Long> =
-        (start?.atStartOfDay(zone)?.toInstant()?.toEpochMilli() ?: Long.MIN_VALUE) to
-            (end?.plusDays(1)?.atStartOfDay(zone)?.toInstant()?.toEpochMilli() ?: Long.MAX_VALUE)
+    fun bounds(zone: ZoneId = ZoneId.systemDefault(), now: Instant = Instant.now()): Pair<Long, Long> =
+        if (last24Hours) {
+            now.minus(Duration.ofHours(24)).toEpochMilli() to now.toEpochMilli()
+        } else {
+            (start?.atStartOfDay(zone)?.toInstant()?.toEpochMilli() ?: Long.MIN_VALUE) to
+                (end?.plusDays(1)?.atStartOfDay(zone)?.toInstant()?.toEpochMilli() ?: Long.MAX_VALUE)
+        }
 }
 
 enum class UsageGrouping { PROVIDER, MODEL }
@@ -39,8 +50,7 @@ fun filterUsageGroups(groups: List<UsageGroup>, filter: UsageFilter): List<Usage
 
 fun usageProviderOptions(configured: List<UsageOption>, groups: List<UsageGroup>): List<UsageOption> {
     val totals = usageRows(groups, UsageGrouping.PROVIDER).associate { it.key to it.totals }
-    return (configured + groups.map { UsageOption(it.providerId, it.providerName, "已移除的供应商") })
-        .distinctBy { it.id }
+    return configured.distinctBy { it.id }
         .map { option ->
             val total = totals[option.id]
             val unreported = total != null && total.usageReports == 0L

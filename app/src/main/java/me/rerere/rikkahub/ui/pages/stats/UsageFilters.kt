@@ -51,11 +51,10 @@ fun UsageFilters(
     var target by rememberSaveable { mutableStateOf<UsageFilterTarget?>(null) }
     val today = LocalDate.now()
     val presets = listOf(
-        "全部时间" to UsageDateRange(),
-        "今天" to UsageDateRange(today, today),
+        "24小时" to UsageDateRange(last24Hours = true),
         "近 7 天" to UsageDateRange(today.minusDays(6), today),
         "近 30 天" to UsageDateRange(today.minusDays(29), today),
-        "本月" to UsageDateRange(today.withDayOfMonth(1), today),
+        "全部时间" to UsageDateRange(),
     )
     val customRange = presets.none { it.second == state.filter.range }
     val selectedProvider = state.providers.find { it.id == state.filter.providerId }
@@ -106,7 +105,7 @@ fun UsageFilters(
                 }
             }
         }
-        if (state.filter.range.start != null || state.filter.providerId != null || state.filter.modelKey != null) {
+        if (state.filter.range != UsageDateRange() || state.filter.providerId != null || state.filter.modelKey != null) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (customRange) TextButton(onClick = { showDates = true }, modifier = Modifier.weight(1f)) {
                     Text("${state.filter.range.start} 至 ${state.filter.range.end}")

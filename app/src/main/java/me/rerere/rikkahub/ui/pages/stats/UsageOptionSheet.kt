@@ -106,7 +106,7 @@ private fun UsageOptionItem(label: String, detail: String?, tokens: Long?, selec
     ListItem(
         headlineContent = { Text(label) },
         supportingContent = if (detail != null || tokens != null) {
-            { Text(listOfNotNull(detail, tokens?.let { "${usageCount(it)} Token" }).joinToString(" · ")) }
+            { Text(listOfNotNull(detail, tokens?.let { "${usageTokens(it)} Token" }).joinToString(" · ")) }
         } else null,
         trailingContent = if (selected) {
             { Icon(HugeIcons.Tick02, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }

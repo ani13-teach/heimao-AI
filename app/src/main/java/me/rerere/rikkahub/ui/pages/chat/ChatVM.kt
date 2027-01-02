@@ -302,6 +302,20 @@ class ChatVM(
         }
     }
 
+    suspend fun selectSearchResult(nodeId: Uuid, messageId: Uuid) {
+        try {
+            chatService.selectMessageNode(_conversationId, nodeId, messageId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            chatService.addError(
+                failure,
+                _conversationId,
+                title = context.getString(R.string.error_title_operation),
+            )
+        }
+    }
+
     fun saveConversationAsync() {
         viewModelScope.launch {
             chatService.saveConversation(_conversationId, conversation.value)

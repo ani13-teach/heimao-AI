@@ -6,6 +6,11 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.ModelType
 import kotlin.uuid.Uuid
 
+const val DEFAULT_AGGREGATE_MODEL_TIMEOUT_SECONDS = 300
+
+val Settings.aggregateModelTimeoutMillis: Long
+    get() = aggregateModelTimeoutSeconds.coerceAtLeast(1).toLong() * 1_000L
+
 @Serializable
 data class AggregateModel(
     val id: Uuid = Uuid.random(),

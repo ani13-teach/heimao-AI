@@ -35,7 +35,9 @@ class MessageSearchInstrumentedTest {
         assertNull(titleOnly.nodeId)
         assertEquals("needle 标题", titleOnly.snippet)
         assertEquals(1, results.count { it.conversationId == "a-both" })
-        assertTrue(results.filter { it.nodeId != null }.all { it.snippet.contains("[needle]") })
+        assertTrue(results.filter { it.nodeId != null }.all { hit ->
+            hit.highlights.any { hit.snippet.substring(it) == "needle" }
+        })
     }
 
     @Test
@@ -55,6 +57,69 @@ class MessageSearchInstrumentedTest {
     }
 
     @Test
+    fun mixedLegacyAndNumericIndexTimesDoNotHideRecentMatchesAtLimit() = withDatabase { db ->
+        db.execSQL(
+            "UPDATE message_fts SET update_at = CAST(update_at AS TEXT) WHERE conversation_id = ?",
+            arrayOf("a-body"),
+        )
+        repeat(50) { index ->
+            db.execSQL(
+                "INSERT INTO message_fts(text, node_id, message_id, conversation_id, title, update_at) " +
+                    "SELECT ?, ?, ?, id, title, CAST(update_at AS TEXT) " +
+                    "FROM conversationentity WHERE id = ?",
+                arrayOf("needle legacy $index", "legacy-node-$index", "legacy-message-$index", "a-body"),
+            )
+        }
+        db.query("SELECT DISTINCT typeof(update_at) FROM message_fts").use { cursor ->
+            val types = buildSet {
+                while (cursor.moveToNext()) add(cursor.getString(0))
+            }
+            assertEquals(setOf("text", "integer"), types)
+        }
+
+        listOf(null, "assistant-a").forEach { assistantId ->
+            val newest = search(db, "needle", assistantId, MessageSearchSort.NEWEST_FIRST)
+            assertEquals(50, newest.size)
+            assertEquals(if (assistantId == null) "b-body" else "a-both", newest.first().conversationId)
+            assertTrue(newest.any { it.conversationId == "a-both" })
+            assertEquals(newest.map { it.updateAt }.sortedDescending(), newest.map { it.updateAt })
+
+            val oldest = search(db, "needle", assistantId, MessageSearchSort.OLDEST_FIRST)
+            assertEquals(50, oldest.size)
+            assertEquals("a-title", oldest.first().conversationId)
+            assertEquals(oldest.map { it.updateAt }.sorted(), oldest.map { it.updateAt })
+
+            val relevant = search(db, "needle", assistantId, MessageSearchSort.RELEVANCE, 100)
+            assertTrue(relevant.any { it.conversationId == "a-both" })
+            assertEquals(if (assistantId == null) 56 else 54, relevant.size)
+        }
+    }
+
+    @Test
+    fun bodyMatchesUseLiveConversationTimeForDisplayAndSorting() = withDatabase { db ->
+        db.execSQL("UPDATE conversationentity SET update_at = ? WHERE id = ?", arrayOf<Any>(60L, "a-body"))
+        db.execSQL("UPDATE message_fts SET update_at = ? WHERE conversation_id = ?", arrayOf("999", "a-body"))
+
+        MessageSearchSort.entries.forEach { sort ->
+            val results = search(db, "needle", "assistant-a", sort)
+            assertEquals(listOf(60L, 60L), results.filter { it.conversationId == "a-body" }.map { it.updateAt })
+        }
+        val newest = search(db, "needle", null, MessageSearchSort.NEWEST_FIRST, 2)
+        assertEquals(listOf("a-body", "a-body"), newest.map { it.conversationId })
+        assertEquals(listOf(60L, 60L), newest.map { it.updateAt })
+        val oldest = search(db, "needle", null, MessageSearchSort.OLDEST_FIRST, 2)
+        assertEquals(listOf("a-title", "a-both"), oldest.map { it.conversationId })
+
+        val aiStatement = buildMessageSearchStatement(
+            keyword = "needle",
+            sort = MessageSearchSort.NEWEST_FIRST,
+            assistantId = "assistant-a",
+            limit = 1,
+        )
+        assertEquals(60L, query(db, aiStatement).single().updateAt)
+    }
+
+    @Test
     fun aiSearchRemainsBodyOnlyExcludesCurrentAndDeduplicates() = withDatabase { db ->
         val statement = buildMessageSearchStatement(
             keyword = "needle",
@@ -65,7 +130,13 @@ class MessageSearchInstrumentedTest {
         assertEquals(listOf("a-body"), query(db, statement).map { it.conversationId })
     }
 
-    private data class Hit(val nodeId: String?, val conversationId: String, val snippet: String)
+    private data class Hit(
+        val nodeId: String?,
+        val conversationId: String,
+        val updateAt: Long,
+        val snippet: String,
+        val highlights: List<IntRange>,
+    )
 
     private fun search(
         db: SupportSQLiteDatabase,
@@ -82,11 +153,16 @@ class MessageSearchInstrumentedTest {
         db.query(statement.sql, statement.args.toTypedArray()).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
+                    val snippet = if (cursor.isNull(0)) MessageSearchSnippet(cursor.getString(6), emptyList()) else {
+                        parseMessageSearchSnippet(cursor.getString(6), statement.highlightStart, statement.highlightEnd)
+                    }
                     add(
                         Hit(
                             nodeId = if (cursor.isNull(0)) null else cursor.getString(0),
                             conversationId = cursor.getString(2),
-                            snippet = cursor.getString(6),
+                            updateAt = cursor.getLong(5),
+                            snippet = snippet.text,
+                            highlights = snippet.highlights,
                         ),
                     )
                 }

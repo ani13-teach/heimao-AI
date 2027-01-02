@@ -158,6 +158,10 @@
       android:exported="false"
       android:process=":workspace_python" />
     <service
+      android:name=".service.BackupExportService"
+      android:exported="false"
+      android:foregroundServiceType="dataSync" />
+    <service
       android:name=".service.ChatGenerationForegroundService"
       android:exported="false"
       android:foregroundServiceType="dataSync" />

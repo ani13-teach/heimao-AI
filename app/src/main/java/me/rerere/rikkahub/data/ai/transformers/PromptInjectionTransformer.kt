@@ -21,7 +21,9 @@ object PromptInjectionTransformer : InputMessageTransformer {
         return transformMessages(
             messages = messages,
             assistant = ctx.assistant,
-            modeInjections = ctx.settings.modeInjections,
+            modeInjections = ctx.settings.modeInjections.filterNot {
+                ctx.anchoredPromptInjections && it.position in setOf(InjectionPosition.BOTTOM_OF_CHAT, InjectionPosition.AT_DEPTH)
+            },
             conversationModeInjectionIds = ctx.conversationModeInjectionIds,
         )
     }
@@ -63,8 +65,8 @@ internal fun collectInjections(
     assistant: Assistant,
     modeInjections: List<PromptInjection.ModeInjection>,
     conversationModeInjectionIds: Set<Uuid> = emptySet(),
-): List<PromptInjection> {
-    val injections = mutableListOf<PromptInjection>()
+): List<PromptInjection.ModeInjection> {
+    val injections = mutableListOf<PromptInjection.ModeInjection>()
     val effectiveModeInjectionIds = if (assistant.allowConversationPromptInjection) {
         conversationModeInjectionIds
     } else {
@@ -192,7 +194,7 @@ internal fun applyInjections(
  * 将同一 role 的注入合并成消息列表
  * 按 role 分组后合并内容，返回合并后的消息列表
  */
-private fun createMergedInjectionMessages(injections: List<PromptInjection>): List<UIMessage> {
+internal fun createMergedInjectionMessages(injections: List<PromptInjection>): List<UIMessage> {
     return injections
         .groupBy { it.role }
         .map { (role, grouped) ->

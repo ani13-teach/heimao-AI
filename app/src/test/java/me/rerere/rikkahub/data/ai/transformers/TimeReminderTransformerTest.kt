@@ -120,6 +120,29 @@ class TimeReminderTransformerTest {
         assertFalse(getMessageText(result[1]).contains("1970"))
     }
 
+    @Test fun `applying reminders twice preserves content order and identity`() {
+        val messages = listOf(
+            userMessage("first", LocalDateTime(2026, 2, 22, 10, 0)),
+            userMessage("later", LocalDateTime(2026, 2, 22, 12, 0)),
+        )
+        val once = applyTimeReminder(messages)
+        assertEquals(once, applyTimeReminder(once))
+        assertEquals(2, once.count { it.isSynthetic })
+    }
+
+    @Test fun `new turns and tool continuations retain all existing reminders at their original positions`() {
+        val first = userMessage("first", LocalDateTime(2026, 2, 22, 10, 0))
+        val answer = UIMessage.assistant("answer").copy(createdAt = LocalDateTime(2026, 2, 22, 10, 1))
+        val before = applyTimeReminder(listOf(first))
+        val withAnswer = applyTimeReminder(listOf(first, answer))
+        assertEquals(before, withAnswer.take(before.size))
+        val next = userMessage("later", LocalDateTime(2026, 2, 22, 12, 5))
+        val after = applyTimeReminder(listOf(first, answer, next))
+        assertEquals(withAnswer, after.take(withAnswer.size))
+        assertEquals(timeReminderId(next.id), after[after.lastIndex - 1].id)
+        assertTrue(after[after.lastIndex - 1].toText().contains("2 h since last message"))
+    }
+
     @Test
     fun `empty messages should return empty`() {
         val result = applyTimeReminder(emptyList())

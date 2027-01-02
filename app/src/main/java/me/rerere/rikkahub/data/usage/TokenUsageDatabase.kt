@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.usage
 
+import androidx.room.AutoMigration
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Insert
@@ -20,8 +21,6 @@ interface TokenUsageDao {
             SUM(CASE WHEN cacheReadReported THEN 1 ELSE 0 END) AS cacheReports,
             SUM(inputTokens) AS inputTokens, SUM(outputTokens) AS outputTokens,
             SUM(cacheTokens) AS cacheTokens, SUM(totalTokens) AS totalTokens,
-            SUM(CASE WHEN cacheReadReported THEN inputTokens ELSE 0 END) AS cacheInputTokens,
-            SUM(CASE WHEN cacheReadReported THEN cacheTokens ELSE 0 END) AS reportedCacheTokens,
             COALESCE(SUM(firstTokenMs), 0) AS firstTokenTotalMs,
             COUNT(firstTokenMs) AS firstTokenSamples
         FROM token_usage
@@ -32,7 +31,11 @@ interface TokenUsageDao {
     fun observeGroups(startInclusive: Long, endExclusive: Long): Flow<List<UsageGroup>>
 }
 
-@Database(entities = [TokenUsageRecord::class], version = 1, exportSchema = true)
+@Database(
+    entities = [TokenUsageRecord::class, CacheSampleRecord::class], version = 3, exportSchema = true,
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)],
+)
 abstract class TokenUsageDatabase : RoomDatabase() {
     abstract fun usageDao(): TokenUsageDao
+    abstract fun cacheSampleDao(): CacheSampleDao
 }

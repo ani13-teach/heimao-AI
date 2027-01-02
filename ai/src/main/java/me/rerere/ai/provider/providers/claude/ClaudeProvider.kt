@@ -39,6 +39,7 @@ import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.inPromptOrder
 import me.rerere.ai.provider.CacheBoundary
 import me.rerere.ai.provider.CacheRequestOutcome
+import me.rerere.ai.provider.beginCacheRequest
 import me.rerere.ai.provider.observe
 import me.rerere.ai.provider.PromptCacheApi
 import me.rerere.ai.provider.observePromptCacheRequest
@@ -327,7 +328,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
         Log.i(TAG, "generateText: ${json.encodeToString(requestBody)}")
 
-        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.CLAUDE, params, streaming = false)
+        val cacheCall = params.beginCacheRequest(request, requestBody, providerSetting, PromptCacheApi.CLAUDE, streaming = false)
         return cacheCall.observe {
             val response = client.newCall(request).await()
             cacheCall?.response(response)
@@ -391,7 +392,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
         val decoder = ClaudeStreamDecoder()
 
-        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.CLAUDE, params, streaming = true)
+        val cacheCall = params.beginCacheRequest(request, requestBody, providerSetting, PromptCacheApi.CLAUDE, streaming = true)
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
             cacheCall?.chunks(chunks)

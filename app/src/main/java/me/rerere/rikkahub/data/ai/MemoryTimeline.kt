@@ -5,7 +5,6 @@ import me.rerere.ai.ui.MemoryContextEntry
 import me.rerere.ai.ui.MemoryContextEvent
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.model.AssistantMemory
-import java.util.UUID
 import kotlin.uuid.Uuid
 
 internal data class AnchoredMemoryEvent(val messageId: Uuid, val event: MemoryContextEvent)
@@ -47,6 +46,7 @@ internal fun prepareMemoryTimeline(
             scope = scope, contextKey = contextKey, partCount = messages[index].parts.size,
             sourceHash = memorySourceHash(messages, index, messages[index].parts.size),
             text = buildMemoryBasePrompt(current.map { it.asMemory() }), base = current,
+            ordinal = messages[index].memoryContextEvents.size + messages[index].promptContextEvents.size,
         )
         return MemoryTimeline(messages.withMemoryEvent(index, event), event, emptyList())
     }
@@ -66,6 +66,7 @@ internal fun prepareMemoryTimeline(
         scope = scope, contextKey = contextKey, partCount = messages[index].parts.size,
         sourceHash = memorySourceHash(messages, index, messages[index].parts.size),
         text = buildMemoryPatchPrompt(upsert.map { it.asMemory() }, deleted), upsert = upsert, deleted = deleted,
+        ordinal = messages[index].memoryContextEvents.size + messages[index].promptContextEvents.size,
     )
     return MemoryTimeline(
         messages.withMemoryEvent(index, event), base, patches + AnchoredMemoryEvent(messages[index].id, event),
@@ -77,37 +78,10 @@ private fun List<UIMessage>.withMemoryEvent(index: Int, event: MemoryContextEven
         if (i == index) message.copy(memoryContextEvents = message.memoryContextEvents + event) else message
     }
 
-private fun MemoryContextEvent.asMessage() = UIMessage.user(text).copy(
+internal fun MemoryContextEvent.asMessage() = UIMessage.user(text).copy(
     id = id, createdAt = LocalDateTime(1970, 1, 1, 0, 0), isSynthetic = true,
 )
 
 /** Split only request copies at recorded boundaries; the stored chat messages remain whole. */
-internal fun projectMemoryTimeline(messages: List<UIMessage>, timeline: MemoryTimeline): List<UIMessage> {
-    val byMessage = timeline.patches.groupBy { it.messageId }
-    return buildList {
-        messages.forEach { message ->
-            val patches = byMessage[message.id].orEmpty()
-            if (patches.isEmpty()) {
-                add(message)
-                return@forEach
-            }
-            var start = 0
-            var emittedSource = false
-            fun segment(end: Int) {
-                if (end <= start) return
-                val id = if (!emittedSource) message.id else Uuid.parse(UUID.nameUUIDFromBytes(
-                    "memory-segment:${message.id}:$start".toByteArray(Charsets.UTF_8),
-                ).toString())
-                add(message.copy(id = id, parts = message.parts.subList(start, end), memoryContextEvents = emptyList()))
-                emittedSource = true
-                start = end
-            }
-            patches.forEach { (_, patch) ->
-                check(patch.partCount >= start && patch.partCount <= message.parts.size) { "Memory anchor changed" }
-                segment(patch.partCount)
-                add(patch.asMessage())
-            }
-            segment(message.parts.size)
-        }
-    }
-}
+internal fun projectMemoryTimeline(messages: List<UIMessage>, timeline: MemoryTimeline): List<UIMessage> =
+    projectContextInsertions(messages, timeline.patches.asContextInsertions())

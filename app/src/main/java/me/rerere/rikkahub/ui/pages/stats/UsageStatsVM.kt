@@ -3,6 +3,7 @@ package me.rerere.rikkahub.ui.pages.stats
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
@@ -11,9 +12,15 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.rikkahub.data.usage.CacheReuseGroup
+import me.rerere.rikkahub.data.usage.CacheReuseTotals
+import me.rerere.rikkahub.data.usage.CacheUsageStore
+import me.rerere.rikkahub.data.usage.cacheReuseRows
+import me.rerere.rikkahub.data.usage.filterCacheReuseGroups
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.usage.TokenUsageStore
 import me.rerere.rikkahub.data.usage.UsageDateRange
@@ -33,34 +40,47 @@ data class UsageStatsState(
     val loading: Boolean = true,
     val error: Boolean = false,
     val recordingFailed: Boolean = false,
-    val filter: UsageFilter = UsageFilter(),
+    val filter: UsageFilter = UsageFilter(range = UsageDateRange(last24Hours = true)),
     val providers: List<UsageOption> = emptyList(),
     val models: List<UsageOption> = emptyList(),
     val totals: UsageTotals = UsageTotals(),
     val rows: List<UsageRow> = emptyList(),
+    val cacheReuse: CacheReuseTotals = CacheReuseTotals(),
+    val cacheReuseRows: Map<String, CacheReuseTotals> = emptyMap(),
 )
 
 private data class UsageQueryResult(
     val range: UsageDateRange,
     val groups: List<UsageGroup> = emptyList(),
+    val reuseGroups: List<CacheReuseGroup> = emptyList(),
     val loading: Boolean = false,
     val error: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class UsageStatsVM(store: TokenUsageStore, settingsStore: SettingsStore) : ViewModel() {
-    private val filters = MutableStateFlow(UsageFilter())
+class UsageStatsVM(store: TokenUsageStore, settingsStore: SettingsStore, cacheStore: CacheUsageStore) : ViewModel() {
+    private val initialState = UsageStatsState()
+    private val filters = MutableStateFlow(initialState.filter)
     private val refresh = MutableStateFlow(0)
     private val periods = combine(filters.map { it.range }.distinctUntilChanged(), refresh) { range, _ -> range }
         .flatMapLatest { range ->
             flow {
-                emit(UsageQueryResult(range, loading = true))
-                val (start, end) = range.bounds()
-                store.observeGroups(start, end).collect { emit(UsageQueryResult(range, groups = it)) }
-            }.catch { emit(UsageQueryResult(range, error = true)) }
+                emit(range.bounds())
+                while (range.last24Hours) {
+                    delay(60_000)
+                    emit(range.bounds())
+                }
+            }.flatMapLatest { (start, end) ->
+                combine(store.observeGroups(start, end), cacheStore.observeReuseGroups(start, end)) { groups, reuse ->
+                    UsageQueryResult(range, groups = groups, reuseGroups = reuse)
+                }
+            }.onStart { emit(UsageQueryResult(range, loading = true)) }
+                .catch { emit(UsageQueryResult(range, error = true)) }
         }
 
-    val state = combine(periods, filters, settingsStore.settingsFlow, store.recordingFailed) { result, filter, settings, failed ->
+    private val recordingFailed = combine(store.recordingFailed, cacheStore.recordingFailed) { usage, cache -> usage || cache }
+
+    val state = combine(periods, filters, settingsStore.settingsFlow, recordingFailed) { result, filter, settings, failed ->
         val names = settings.providers.associateBy { it.id.toString() }
         val groups = result.groups.map { group ->
             val provider = names[group.providerId]
@@ -71,6 +91,7 @@ class UsageStatsVM(store: TokenUsageStore, settingsStore: SettingsStore) : ViewM
             )
         }
         val selected = filterUsageGroups(groups, filter)
+        val selectedReuse = filterCacheReuseGroups(result.reuseGroups, filter)
         val providers = usageProviderOptions(configuredProviderOptions(settings.providers), groups)
         val configuredModels = settings.providers.filter { filter.providerId == null || it.id.toString() == filter.providerId }
             .flatMap { provider -> provider.models.map {
@@ -86,14 +107,18 @@ class UsageStatsVM(store: TokenUsageStore, settingsStore: SettingsStore) : ViewM
             providers = providers, models = models,
             totals = selected.fold(UsageTotals()) { total, group -> total + group.totals },
             rows = usageRows(selected, filter.grouping),
+            cacheReuse = selectedReuse.fold(CacheReuseTotals()) { total, group -> total + group.totals },
+            cacheReuseRows = cacheReuseRows(selectedReuse, filter.grouping),
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UsageStatsState())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), initialState)
 
     fun selectRange(range: UsageDateRange) { filters.update { it.copy(range = range) } }
     fun selectProvider(id: String?) { filters.update { it.copy(providerId = id, modelKey = null) } }
     fun selectModel(key: String?) { filters.update { it.copy(modelKey = key) } }
     fun selectGrouping(grouping: UsageGrouping) { filters.update { it.copy(grouping = grouping) } }
-    fun resetFilters() { filters.update { UsageFilter(grouping = it.grouping) } }
+    fun resetFilters() {
+        filters.update { UsageFilter(grouping = it.grouping) }
+    }
     fun retry() { refresh.update { it + 1 } }
 }
 

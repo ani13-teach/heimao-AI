@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
@@ -27,39 +28,45 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowUp01
+import me.rerere.rikkahub.data.usage.CacheReuseTotals
 import me.rerere.rikkahub.data.usage.UsageRow
 import me.rerere.rikkahub.data.usage.UsageTotals
 import me.rerere.rikkahub.ui.theme.CustomColors
+import me.rerere.rikkahub.utils.formatTokenCount
+import java.text.DecimalFormat
 import java.text.NumberFormat
 import java.util.Locale
 
 @Composable
-internal fun UsageSummaryCard(totals: UsageTotals, onInfo: () -> Unit) {
+internal fun UsageSummaryCard(
+    totals: UsageTotals,
+    onInfo: () -> Unit,
+    cacheReuse: CacheReuseTotals = CacheReuseTotals(),
+) {
     Card(colors = CustomColors.cardColorsOnSurfaceContainer, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("用量汇总", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 TextButton(onClick = onInfo) { Text("统计说明") }
             }
-            UsageMetricPair(
-                first = { UsageMetric("累计 Token", usageTotal(totals), prominent = true) },
-                second = {
-                    UsageMetric("缓存命中率", usageCacheRate(totals), prominent = true, color = MaterialTheme.colorScheme.primary)
-                },
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            UsageSecondaryMetrics(totals)
-            UsageSampleCounts(totals)
+            UsagePrimaryMetrics(totals)
+            UsageCacheReuseMetric(cacheReuse)
         }
     }
 }
 
 @Composable
-internal fun UsageDetailRow(row: UsageRow, providerDetail: String? = null) {
+internal fun UsageDetailRow(
+    row: UsageRow,
+    providerDetail: String? = null,
+    cacheReuse: CacheReuseTotals = CacheReuseTotals(),
+) {
     var expanded by rememberSaveable(row.key) { mutableStateOf(false) }
     Card(
         onClick = { expanded = !expanded },
@@ -82,10 +89,8 @@ internal fun UsageDetailRow(row: UsageRow, providerDetail: String? = null) {
                     modifier = Modifier.size(20.dp),
                 )
             }
-            UsageMetricPair(
-                first = { UsageMetric("累计 Token", usageTotal(row.totals)) },
-                second = { UsageMetric("缓存命中率", usageCacheRate(row.totals), color = MaterialTheme.colorScheme.primary) },
-            )
+            UsagePrimaryMetrics(row.totals)
+            UsageCacheReuseMetric(cacheReuse)
             AnimatedVisibility(visible = expanded, modifier = Modifier.fillMaxWidth()) {
                 SelectionContainer(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -103,20 +108,42 @@ internal fun UsageDetailRow(row: UsageRow, providerDetail: String? = null) {
 private fun UsageSecondaryMetrics(totals: UsageTotals) {
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         UsageMetricPair(
-            first = { UsageMetric("输入 Token", if (totals.usageReports > 0) usageCount(totals.inputTokens) else "未上报", secondary = true) },
-            second = { UsageMetric("输出 Token", if (totals.usageReports > 0) usageCount(totals.outputTokens) else "未上报", secondary = true) },
+            first = { UsageMetric("输入 Token", if (totals.usageReports > 0) usageTokens(totals.inputTokens) else "未上报", secondary = true) },
+            second = { UsageMetric("输出 Token", if (totals.usageReports > 0) usageTokens(totals.outputTokens) else "未上报", secondary = true) },
         )
-        UsageMetricPair(
-            first = { UsageMetric("缓存读取 Token", if (totals.cacheReports > 0) usageCount(totals.cacheTokens) else "未上报", secondary = true) },
-            second = {
-                UsageMetric(
-                    "平均首字响应",
-                    totals.averageFirstTokenMs?.let { String.format(Locale.getDefault(), "%.2f 秒", it / 1000) } ?: "暂无样本",
-                    secondary = true,
-                )
-            },
-        )
+        UsageMetric("缓存读取 Token", if (totals.cacheReports > 0) usageTokens(totals.cacheTokens) else "未上报", secondary = true)
     }
+}
+
+@Composable
+private fun UsagePrimaryMetrics(totals: UsageTotals) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.weight(1f)) {
+            UsageMetric("累计 Token", usageTotal(totals), compact = true)
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            UsageMetric("缓存命中率", usageCacheRate(totals), compact = true, color = MaterialTheme.colorScheme.primary)
+        }
+        Column(modifier = Modifier.weight(1.15f)) {
+            UsageMetric("平均首字响应", usageFirstTokenTime(totals), compact = true)
+        }
+    }
+}
+
+@Composable
+private fun UsageCacheReuseMetric(totals: CacheReuseTotals) {
+    UsageMetricPair(
+        first = { UsageMetric("缓存复用效率", usageCacheReuseRate(totals), secondary = true) },
+        second = {
+            Text(
+                "${usageCount(totals.samples)} 次有效请求",
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.End,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+    )
 }
 
 @Composable
@@ -130,30 +157,36 @@ private fun UsageSampleCounts(totals: UsageTotals) {
 }
 
 @Composable
-private fun UsageMetric(
+internal fun UsageMetric(
     label: String,
     value: String,
-    prominent: Boolean = false,
+    compact: Boolean = false,
     secondary: Boolean = false,
     color: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            label,
+            modifier = Modifier.fillMaxWidth(),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = if (compact) 1 else Int.MAX_VALUE,
+            autoSize = if (compact) TextAutoSize.StepBased(8.sp, MaterialTheme.typography.bodySmall.fontSize) else null,
+        )
         Text(
             value,
-            style = when {
-                prominent -> MaterialTheme.typography.headlineMedium
-                secondary -> MaterialTheme.typography.titleMedium
-                else -> MaterialTheme.typography.titleLarge
-            }.copy(fontFeatureSettings = "tnum"),
+            style = (if (secondary) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
+                .copy(fontFeatureSettings = "tnum"),
             fontWeight = if (secondary) FontWeight.Medium else FontWeight.SemiBold,
             color = color,
+            maxLines = if (compact) 1 else Int.MAX_VALUE,
+            autoSize = if (compact) TextAutoSize.StepBased(12.sp, MaterialTheme.typography.titleLarge.fontSize) else null,
         )
     }
 }
 
 @Composable
-private fun UsageMetricPair(first: @Composable () -> Unit, second: @Composable () -> Unit) {
+internal fun UsageMetricPair(first: @Composable () -> Unit, second: @Composable () -> Unit) {
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         if (maxWidth < 280.dp || LocalDensity.current.fontScale > 1.3f) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -169,10 +202,22 @@ private fun UsageMetricPair(first: @Composable () -> Unit, second: @Composable (
     }
 }
 
+internal fun usageFirstTokenTime(totals: UsageTotals): String = totals.averageFirstTokenMs?.let {
+    String.format(Locale.getDefault(), "%.2f 秒", it / 1000)
+} ?: "暂无样本"
+
+internal fun usageTokens(value: Long): String = value.formatTokenCount(millionThreshold = 100_000) {
+    if (it >= 1_000) DecimalFormat("0.##k").format(it / 1_000.0) else usageCount(it)
+}
+
 internal fun usageCount(value: Long): String = NumberFormat.getIntegerInstance().format(value)
 
-internal fun usageTotal(totals: UsageTotals): String = if (totals.usageReports > 0) usageCount(totals.totalTokens) else "未上报"
+internal fun usageTotal(totals: UsageTotals): String = if (totals.usageReports > 0) usageTokens(totals.totalTokens) else "未上报"
+
+internal fun usageCacheReuseRate(totals: CacheReuseTotals): String = totals.efficiency?.let {
+    String.format(Locale.getDefault(), "%.1f%%", it * 100)
+} ?: "暂无样本"
 
 internal fun usageCacheRate(totals: UsageTotals): String = totals.cacheHitRate?.let {
     String.format(Locale.getDefault(), "%.1f%%", it * 100)
-} ?: if (totals.cacheReports == 0L) "未上报" else "暂无样本"
+} ?: if (totals.cacheReports == 0L) "未上报" else "暂无数据"

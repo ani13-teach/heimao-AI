@@ -40,6 +40,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.CacheRequestOutcome
+import me.rerere.ai.provider.beginCacheRequest
 import me.rerere.ai.provider.observe
 import me.rerere.ai.provider.PromptCacheApi
 import me.rerere.ai.provider.observePromptCacheRequest
@@ -110,7 +111,7 @@ class ChatCompletionsAPI(
 
         Log.i(TAG, "generateText: ${json.encodeToString(requestBody)}")
 
-        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.CHAT_COMPLETIONS, params, streaming = false)
+        val cacheCall = params.beginCacheRequest(request, requestBody, providerSetting, PromptCacheApi.CHAT_COMPLETIONS, streaming = false)
         cacheCall.observe {
             val response = client.newCall(request).await()
             cacheCall?.response(response)
@@ -179,7 +180,7 @@ class ChatCompletionsAPI(
 
         val decoder = ChatCompletionsStreamDecoder()
 
-        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.CHAT_COMPLETIONS, params, streaming = true)
+        val cacheCall = params.beginCacheRequest(request, requestBody, providerSetting, PromptCacheApi.CHAT_COMPLETIONS, streaming = true)
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
             cacheCall?.chunks(chunks)

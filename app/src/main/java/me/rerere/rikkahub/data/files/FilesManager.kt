@@ -237,13 +237,18 @@ class FilesManager(
         }
         val fileName = buildUuidFileName(displayName = "pasted_text.txt", mimeType = "text/plain")
         val file = dir.resolve(fileName)
-        file.writeText(text)
-        trackManagedFile(
-            folder = FileFolders.UPLOAD,
-            file = file,
-            displayName = "pasted_text.txt",
-            mimeType = "text/plain"
-        )
+        try {
+            file.writeText(text)
+            trackManagedFile(
+                folder = FileFolders.UPLOAD,
+                file = file,
+                displayName = "pasted_text.txt",
+                mimeType = "text/plain"
+            )
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        }
         return UIMessagePart.Document(
             url = file.toUri().toString(),
             fileName = "pasted_text.txt",

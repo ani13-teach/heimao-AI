@@ -1,4 +1,4 @@
-package me.rerere.rikkahub.ui.pages.backup.tabs
+package me.rerere.rikkahub.data.sync
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive

@@ -87,16 +87,32 @@ ChatPage / ChatVM
 
 核心概念：Assistant 是助手配置；Conversation 是持久会话；MessageNode 持有可切换的备选消息；UIMessage 是含文本、图片、reasoning、tool 等 part 的消息。修改可见分支时，不能误把所有备选消息当作当前模型上下文。
 
+底部和深度提示词注入、选中的历史引用由 `data/ai/PromptContextTimeline.kt` 保存为随原消息持久化的不可变快照。内容未变时复用首次位置，不在每轮重复追加；内容或启用状态改变时，在当前轮前追加替换或停用说明，保留此前已发送的前缀。深度注入仅在该上下文首次建立快照时按配置定位，后续固定原锚点；会话中途启用则追加到当前轮，工具续跑时追加到已记录的 part 边界之后。动态占位符先解析再比较，旧快照不重新替换。快照按助手、会话、原消息前缀和压缩块校验，分支或原文改变后不复用失效快照，压缩后重新建立当前状态。元数据写入现有 UIMessage JSON，随原消息在 Provider 请求前提交，不作为独立聊天消息展示，也不传入协议正文；不改变 Room 结构。时间提醒使用原消息时间和稳定 ID，首条或间隔超过一小时才生成，重复转换不会再插入同一提醒。系统提示、当前工作目录及工作区规则的实际展开结果由 `SystemPromptTimeline.kt` 保存首个系统快照；后续变化追加完整配置更新，明确使旧配置作废，系统前缀保持不变。工作区访问权限仍由客户端当前状态校验。`ContextInsertions.kt` 为提示词快照和记忆补丁共用的投影入口，记录工具消息的 part 边界与追加顺序，工具续跑增长时保留旧更新的位置。工具协议定义改变及压缩重建仍可能产生正常缓存失效。回归入口为 `PromptContextTimelineTest`、`SystemPromptTimelineTest`、`TimeReminderTransformerTest` 和 `PromptContextGenerationInstrumentedTest`。
+
+聚合模型由 `data/ai/AggregateGeneration.kt` 规划候选、识别超时切换并在上下文提交时保留半截回复。`Settings.aggregateModelTimeoutSeconds` 随 DataStore 和完整设置备份保存，旧设置默认 300 秒；常规页通过 `AggregateModelTimeoutSetting.kt` 编辑，与普通自动重试开关独立。`ai/provider/GenerationIdleTimeout.kt` 仅在 Provider 请求期间按单调时钟监控新载荷，正文、思考、工具参数或图片更新重置计时，用量、空分片与 SSE 心跳不重置；收到完成事件后停止监控，工具执行与本地上下文准备不计时。超时跳过同模型普通重试，交给聚合顺序切换；传输层 `partialResponseMessages` 复用断点续写，保留正文和已执行工具结果、丢弃未完成调用，并将续写要求追加到请求尾部。`GenerationIdleTimeoutTest`、`StreamIdleTimeoutIntegrationTest`、`AggregateTimeoutTest` 与 `AggregateModelSettingsTest` 覆盖计时、真实本地 HTTP、续写和设置兼容，界面回归为 `AggregateModelTimeoutInstrumentedTest`，真实生成链路回归为 `AggregateTimeoutGenerationInstrumentedTest`。
+
 聊天模型由 `data/datastore/ConversationModel.kt` 统一按会话选择、所属助手默认、全局默认的顺序解析，使用会话所属助手而非全局当前助手。聊天页换模型通过 `ChatService.setChatModel` 和 Repository 的专列更新保存 `Conversation.chatModelId` 至 `ConversationEntity.chat_model_id`，成功后通过 `SettingsStore.updateAssistantModel` 将该模型记为所属助手的新会话默认值；选择后即使尚未发消息也会持久化。切回旧会话只读取其选择，不修改新会话默认值。普通保存及生成检查点保留数据库中的模型选择；选择保存与生成保存共用会话锁，页面离开不取消保存。已删除模型保留失效状态，重新选择后再发送；聚合重试及工具续跑保留原有显式模型优先级。分叉继承来源会话模型，聊天导出及完整备份携带该选择。回归入口为 `ConversationModelTest`、`ConversationModelSelectionTest`、`ConversationRegularUpdateMergeTest`、设备 `ConversationModelPersistenceTest` 和 `Migration_32_33_Test`。
 
 ### 本机 Token 统计
 
 侧栏“统计”包含“Token 用量”和原有“聊天统计”页签。`ProviderManager` 的可选装饰入口在应用 DI 中安装 `data/usage/UsageTrackingProvider.kt`，覆盖统一 Provider 入口的流式与非流式文本调用，每次调用终结保存一条记录；流式 usage 先合并再记账，失败或取消时保留已收到的计数，外部重试和工具续跑独立累计，Claude 内部暂停续跑沿用 Provider 已累计的用量。首字计时使用单调时钟，从收集流开始到首次非空正文、思考、工具或图片响应；非流式不计首字样本。
 
-`TokenUsageDatabase` 是 `noBackupFilesDir/token_usage.db` 中的独立 Room 数据库，结构导出在 `app/schemas/me.rerere.rikkahub.data.usage.TokenUsageDatabase/`，不修改聊天库版本或备份 schema gate。统计不随聊天删除、日志开关/清理或备份恢复变化，也不随备份迁移。记录只含供应商/模型标识及名称、请求开始时间、Token 和计时，不保存正文或凭据。写入在不可取消的 IO 段内完成，写入失败提示统计可能不完整，不阻止聊天。
+`TokenUsageDatabase` 是 `noBackupFilesDir/token_usage.db` 中的独立 Room 数据库，结构导出在 `app/schemas/me.rerere.rikkahub.data.usage.TokenUsageDatabase/`，不修改聊天库版本或备份 schema gate。统计不随聊天删除、日志开关/清理或备份恢复变化，也不随备份迁移。原用量表只含供应商/模型标识及名称、请求开始时间、Token 和计时；2 版新增独立的 `cache_request` 表并通过 Room 1→2 自动迁移保留原记录；3 版通过 2→3 自动迁移为缓存样本增加可空的 `reusableInputTokens`，旧记录保持未知，不回填或影响原中位数。缓存样本另存请求类型、可信等级、采样判定、完成时间及间隔，不保存正文或凭据。写入在不可取消的 IO 段内完成，写入失败提示统计可能不完整，不阻止聊天。
 
-`TokenUsageDao` 按请求开始时间的左闭右开区间做 SQL 聚合，再由 `UsageStatsVM` 组合供应商/模型筛选与分组。日期转换使用本地时区的整日边界。缓存总量为缓存读取量，已含在输入中；命中率按明确上报读取量的请求输入加权，未知计数不当作零命中，累计 Token 优先采用上报总量。供应商选项由 `usageProviderOptions` 使用日期范围内的全部分组汇总排序，不受当前供应商或模型选择影响；保留无用量的已配置供应商和有记录的历史供应商。`UsageOptionSheet.kt` 提供可搜索选择面板，`UsageMetrics.kt` 负责双重点汇总和可展开明细，缓存命中率在折叠时仍可见。统计口径集中在 `UsageStatsContent.kt` 的说明弹窗。无记录使用独立空状态，未上报显示“未上报”，已上报且为零的计数正常显示 0，无有效命中率或首字计时样本显示“暂无样本”。采集和筛选回归位于 app `data/usage/` 单元测试，展示回归为 `UsagePresentationTest`；Room 日期与排序设备测试为 `TokenUsageDatabaseTest`，Compose 操作回归为 `UsageStatsInstrumentedTest`。
+`TokenUsageDao` 按请求开始时间的左闭右开区间做 SQL 聚合，再由 `UsageStatsVM` 组合供应商/模型筛选与分组。默认选择“24小时”，按当前时间向前推 24 小时，并在页面订阅期间每分钟更新范围；近 7 天、近 30 天及自定义日期继续使用本地时区的整日边界。缓存总量为缓存读取量，已含在输入中；“缓存命中率”按所选日期、供应商和模型范围内缓存读取 Token 总和除以全部输入 Token 总和，未上报缓存读取的请求输入仍计入分母，缺失读取量不估算；全部未上报时显示“未上报”，累计 Token 优先采用上报总量。供应商选项由 `usageProviderOptions` 使用日期范围内的全部分组汇总排序，不受当前供应商或模型选择影响；仅显示仍在配置中的供应商（包括无用量的供应商），已移除的供应商不再出现在选择列表，历史用量记录与汇总保留。`UsageOptionSheet.kt` 提供可搜索选择面板，`UsageMetrics.kt` 的用量汇总和明细卡片以紧凑三列同排显示累计 Token、缓存命中率和平均首字响应，均使用筛选后的 `UsageTotals`；下方显示“缓存复用效率”和有效请求数，使用同范围的 `CacheReuseTotals`，折叠明细时仍显示。Token 用量页达到 1,000 Token 即使用 `k` 单位，最多保留两位小数，例如 76,813 显示为 `76.81k`；不足 1,000 保留完整数字，达到 10 万使用 `m`，超过 10 亿沿用 `B`；请求与上报次数保持整数显示。展开明细可查看输入、输出、缓存读取 Token 及请求、上报与计时次数，首字响应不重复展示。统计口径集中在 `UsageStatsContent.kt` 的说明弹窗。无记录使用独立空状态，未上报显示“未上报”，已上报且为零的计数正常显示 0，无有效命中率或首字计时样本显示“暂无样本”。采集和筛选回归位于 app `data/usage/` 单元测试，展示回归为 `UsagePresentationTest`；Room 日期与排序设备测试为 `TokenUsageDatabaseTest`，Compose 操作回归为 `UsageStatsInstrumentedTest`。
 
+
+缓存采样与用量账目独立；统计页订阅缓存样本的全量聚合，展示“缓存复用效率”和有效请求数，不展示单次命中率中位数。生成入口仅为聊天设置 `cacheSamplingContext`，标题、摘要等辅助生成不进入采样。统一装饰器通过 `CacheUsageStore` 为一次上层调用安装观测器；各协议在最终请求体构造后调用 `beginCacheRequest`，逐个实际协议请求结束时形成样本，在上层调用结束的不可取消 IO 段批量入库。HTTP 客户端内部重连和重定向不另计数。采集独立于运行日志，原有 Token 账目不重复累计。
+
+`CacheSamplingTracker` 以会话、实际供应商、模型及接口维护最多 64 个已成功完成的请求参照；无论是否命中过缓存、是否上报缓存计数，成功请求均可更新参照。失败、取消不替换参照，较早开始但较晚完成的请求不覆盖新参照。重启或淘汰后显式记录重新建立基准。实际请求的系统/工具和配置相同、历史消息完整保留且仅追加或完全相同，才确认前缀关系。Claude 协议允许位置的缓存标记先移除后比较，工具参数内同名字段仍按内容比较；规范化与现有缓存诊断共用 `CachePromptEncoding.kt`。进程内指纹不落库；服务端托管历史、无法解析的提示布局或超过 2048 条实际消息时归入 C，明确缓存关闭时不估算前缀；这些记录的有效用量仍参与中位数。更换端点、API 模型或缓存策略形成独立配置分段；客户端凭据变化时不确认当次前缀。
+
+A级要求前缀已确认且前次实际总输入计数已知；B级保留前缀已确认但前次计数未知的请求。采集不再按模型名称、接口或预设缓存门槛决定 A/B，自定义模型别名与短输入同样可成为 A 级。旧版 `BELOW_THRESHOLD` 记录按 B 保留在宽松计算中，不改写原记录。无法确认前缀的 C 类不参与前缀复用效率，但只要本次计数有效即可参与中位数。采样不改变请求或启用后台调用。缺失用量、缺失读取计数、异常输入或读取计数分别记录；负数、零输入和读取大于输入不作为命中样本。
+
+`CacheSampleDao` 先按日期、供应商、模型及用途筛选，为每个供应商/本地模型/API 模型/接口/配置分段固定最近 100 次候选连续请求，按开始时间及本地记录编号降序稳定排序；随后按指标要求筛选有效计数，不向前补齐。`loadSummary` 固定普通聊天，合并各分段窗口内输入量和缓存读取量有效的请求计算“单次命中率中位数”，不依赖可信等级、前缀判定或前次输入量，不对分组中位数再取中位数。单次命中率为读取/完整输入，每次请求等权；偶数个有效样本取中间两个值的算术平均。明确零命中保留，缺失与异常不补零，无有效样本时中位数为空；严格与宽松模式使用相同候选窗口。整体“缓存命中率”仍取完整时间范围的 Token 账目，不受连续请求类型、可信模式或 100 条窗口影响。没有当前用户历史的普通首次请求仅预热；工具及内部续跑均为候选。采集继续保留原有判定及间隔字段，但不计算或展示平均值、零/高命中占比、覆盖率、间隔分组与采样详情。
+
+底层 `loadSummary` 保留最近 100 次普通聊天候选窗口的前缀复用计算，供原采样接口使用。统计页的“缓存复用效率”使用 `CacheSampleDao.observeReuseGroups`：在完整日期范围内选取 candidate、ELIGIBLE、A 级且前次输入量已知的请求，包含普通聊天、工具和内部续跑，按有效缓存读取总和除以对应前次完整输入总和计算；通过 `CacheReuse.kt` 组合供应商、模型和汇总，按 Token 量加权，无 100 条窗口限制。`CacheSamplingTracker` 在完整前缀关系已确认、前次实际输入量为已知正数时，随请求样本保存前次输入量，不限制模型名称、接口或预设缓存门槛。页面聚合排除前次输入量超过本次输入、负数、缺失及缓存读取超过本次完整输入的记录；读取超过前次输入仍保留，因本次可能缓存上次输出等新增内容，比值可超过 100%，不截断。明确零命中保留，无有效样本显示“暂无样本”。历史中已存 `reusableInputTokens` 的有效记录自动纳入；更早记录缺少会话及前后请求关联，不能按相邻时间或固定增长量可靠回填。筛选使用本次请求开始时间，前次请求可位于日期范围外。该值以前次输入量为参照，不能单独判定客户端或服务端故障。
+
+数据计算位于 `data/usage/CachePerformance.kt`、存储为 `CacheUsageStore.kt` 与 `CacheSampleDao.kt`。相关回归包括 ai `CacheSamplingTrackerTest`、`CacheRequestTransportTest`，app `CachePerformanceTest`、`CacheReuseTest`，设备 `CacheSampleDatabaseTest`、`CachePerformanceInstrumentedTest` 及原有用量测试。旧版用量无法可靠回填成缓存样本。
 
 聊天生图通过 `generate_image`、`edit_image` 和 `list_chat_images` 工具接入。每个助手在“本地工具 → 聊天绘图”中独立开关，`Assistant.enableChatImages` 默认开启并随助手设置保存；关闭后不注册这三项工具，也不注入其系统说明，旧任务手动重试同样检查开关。独立生图页沿用全局模型设置。`generate_image` 仅接收必填 `prompt` 和可选 `size`、`count`，始终从文字创建图片；旧调用多带的图片编号或保留构图字段会被忽略，不查询参考图。`edit_image` 接收参考图编号，省略时使用当前分支最近的图片；保留人物或构图也使用该工具。按相同文字重画时，先用 `list_chat_images` 取得原提示词和尺寸，再显式传给 `generate_image`。`ChatImageTools.kt` 从当前选中原件解析图片编号与历史要求，`ChatImageExecution.kt` 在发送请求前及每张成图保存后同步提交任务状态，`ImageGenerationService.kt` 与独立生图页共用 OpenAI 兼容图片接口。任务要求、参考编号和状态存入工具 metadata，成图作为托管附件保存在工具输出中，随聊天导出与备份，无新增数据库表。文字模型接收图片编号，看图模型可接收成图；上下文摘要不影响工具从原件查找图片。生图模型及参考图能力在模型配置页设置。图片请求关闭连接失败自动重发，同一用户轮内相同请求复用任务记录；手动重试建立新工具调用并保留原要求。文生图省略尺寸时使用 `auto`；图生图省略尺寸时依次取 `previous_image_id` 的已存尺寸、第一张参考图的已存生成尺寸、`auto`，显式 `auto` 覆盖继承。参数定义限定标准像素格式，执行前兼容乘号、大写 X 与分隔符两侧空格。参数错误返回 `status=invalid_arguments`、`request_submitted=false`、字段及原值，并接入工具校验反馈；程序按已保存的失败工具组限制同一真实用户轮内最多纠正一次，再次失败后关闭工具调用并说明未完成部分。实际生图失败、取消和中断仍需用户明确要求重试。
 
@@ -190,6 +206,7 @@ AI 文件读写、编辑只接受 `/workspace` 或其子路径，走工作区文
 
 - 聊天输入框上方显示工作区名称和当前目录，可直接打开文件页、切换工作区或创建并绑定。绑定属于助手，切换时显示影响范围。聊天正文中用反引号标出的文件路径带下划线，可直接打开工作区文件或目录；`docs/面试指南.md` 等相对路径以会话当前目录为基准，`/workspace/...` 从工作区根目录定位。原生 Markdown 与 HTML 渲染共用 `ui/components/richtext/InlineCode.kt`，`ChatList`／`ChatMessage` 将当前目录传至 `rememberAppUriHandler`，通过 `SafeUriHandler` 校验后复用工作区导航。回归入口为 `WorkspacePathRenderingTest`、`SafeUriHandlerTest` 和设备 `ChatWorkspaceLinkInstrumentedTest`。
 - “让 AI 处理”先核对助手与工作区归属，再把文件路径和任务带到聊天输入框。导航携带的文字和附件由 `ChatInputState.initializeFromNavigation` 在当前聊天页面的 ViewModel 生命周期内只初始化一次；发送、编辑草稿或移除附件后，从统计等页面返回不会重新回填或重复导入。回归入口为 `ui/hooks/ChatInputStateTest.kt`。
+- 聊天输入的长文本转附件由 `ui/hooks/LongTextInputState.kt` 在输入变更阶段处理，`ui/components/ai/ChatInputContent.kt` 为普通输入框与全屏编辑器接入同一转换和后台文件保存；系统粘贴与输入法直接提交的大段文字都受现有开关和字符阈值控制。仅提取本次大段插入，保留周围草稿与选区替换语义，正常编辑已有长文不触发。保存期间暂停编辑与发送，失败恢复完整插入文字；清空或切换草稿使待处理结果失效，已创建但不再使用的附件清理。仅有附件的草稿也可发送。回归入口为 `ui/hooks/LongTextInputStateTest.kt` 和设备 `ui/components/ai/LongTextInputInstrumentedTest.kt`。
 - 文件页按目录分页读取，显示总数，支持当前目录及所有子目录的名称搜索（不读取正文、不跟随符号链接），搜索结果显示相对当前目录的所在路径；未输入名称时仅列出当前目录。支持名称／修改时间／大小排序、新建、重命名、多选移动和删除。目录栏可直接跳转到上级目录，并保留各目录的滚动位置。
 - 页面在前台时监听当前目录变化，AI 写入、编辑和命令生成文件后自动刷新；切换目录时取消旧请求并校验返回顺序。文件列表更新与空间统计分开，进入管理页时统计当前工作区的文件、HOME 和临时目录占用。管理页保留工作区信息、文件与运行文件占用及命令超时；工作区工具保留归属校验，执行时直接返回结果。
 - 编辑器通过 ViewModel 保留草稿，显示未保存／保存中／已保存状态，离开前可保存、放弃或继续编辑。保存时在工作区写锁内核对原文件的 SHA-256，变化或删除时保留草稿并提供差异比较；用户比较后再次保存仍会核对最新版本。文本写入先写临时文件，再替换目标文件。
@@ -230,7 +247,10 @@ Python 运行临时目录位于工作区外的本次执行目录，完成后自�
 - 发送请求时按记忆开关过滤工具定义与历史调用；旧版分层工具调用及结果始终从请求中移除，并将旧 `memory_tool` 输入、结果收敛为普通字段。关闭记忆时移除历史记忆工具调用。原聊天记录保留。摘要格式 v3 不收录记忆工具输入与结果；旧摘要来源涉及当前模式不允许的记忆信息时回到原文重新处理。
 - 普通记忆缓存优先保留会话前缀：初始基线固定在系统提示之后，修改和删除按编号在发生位置追加修订，后续工具调用与问答继续向后增长。记忆基线、修订及其来源校验随消息 JSON 保存，重启恢复同一排列；新生成的记忆块使用紧凑 JSON，修订仅附带简短应用规则，已有持久记忆块的正文逐字保留；取消按 4 KiB 自动合并，仅在上下文压缩建立新摘要时重建记忆基线。候选状态与请求原件一起提交成功后才发送，失败重试复用已保存状态。
 - 历史参考与普通记忆是不同机制。FTS5 使用 `simple` tokenizer 与 jieba 查询，不是全库 Embedding。
-- AI 历史搜索限当前助手、排除当前会话并控制同会话命中；App 消息搜索默认当前助手，可切换所有助手，同时匹配标题（包含匹配）与正文（FTS）。索引可覆盖备选消息，不等同于总结的可见分支选择。
+- AI 历史搜索限当前助手、排除当前会话并控制同会话命中；App 消息搜索默认当前助手，可切换所有助手，同时匹配标题（包含匹配）与正文（FTS）。搜索结果的时间展示与排序统一读取会话主表 `conversationentity.update_at`，不使用可能混有旧版文字时间戳的 FTS 时间列。索引可覆盖备选消息，不等同于总结的可见分支选择。
+- 消息搜索输入超过 200 字时保留输入并提示缩短，查询失败可在原页面重试。命中备用回答时按节点与消息编号选择对应版本。重建索引使用整次 Room 事务，取消或失败回滚原索引，成功后自动刷新当前查询；索引写入与外层事务共用 Room 调度，避免跨线程嵌套事务。
+- 标题包含匹配对 `%`、`_` 与反斜线按字面搜索。`data/db/fts/MessageSearchSnippet.kt` 将每次查询独立的 FTS 标记解析为原文及高亮范围；标题摘要按普通文本返回，界面不解析原文方括号。
+- AI `conversation_read` 由 `data/repository/ConversationMessageWindow.kt` 按节点顺序读取有界窗口：命中节点返回指定消息，邻接节点只取当前选中版本，保留助手归属校验。`data/ai/tools/ConversationReadContent.kt` 优先保留命中消息，再按距离补邻接内容；每条最多 4000 字符，正文总量最多 12000 字符。搜索返回实际命中文字 `match_text`，读取时传入可围绕命中位置截取；返回 `offset`、`total_characters` 和 `truncated`，命中消息有后续正文时返回 `next_offset`，可用原编号及 `offset` 继续读取。旧调用可省略新增参数。回归入口为 `ConversationReadContentTest`、`MessageSearchSnippetTest`、`ConversationSearchSelectionTest`、`MessageFtsManagerQueryTest`，设备测试为 `MessageSearchContentInstrumentedTest`、`MessageSearchRecoveryInstrumentedTest`、`SearchResultItemInstrumentedTest` 和 `SearchPageInstrumentedTest`。
 - 永久会话编号由 Repository 事务分配，全局唯一且删除不回收；新增/导入不能绕过分配路径。
 - 总结来源 ID 必须属于来源助手；用户可以另选总结助手。仅整理当前可见分支的 user/assistant 文本和附件名，排除 system、隐藏 reasoning、工具输出与附件正文。
 - 来源作为 user 权限的附加上下文放在最新用户要求之前，不创建隐藏消息节点。**`summaryContext` 会作为会话元数据持久缓存**，不能声称完全不落库。
@@ -243,6 +263,8 @@ Python 运行临时目录位于工作区外的本次执行目录，完成后自�
 当前备份与快照采用 v2：持久设置、可选数据库、工作区 TAR 与 manifest。每个工作区使用 `files.tar` 和 `home.tar`，不携带 Linux rootfs，不依赖源设备 ABI，也不恢复共享/私有 Linux 环境。旧“文件”选项只控制 upload/skills/fonts 等兼容项。
 
 本地、WebDAV 和 S3 均使用可单独恢复的完整备份。包含附件目录时按备份内容整体替换，保留删除和空目录状态。恢复专用入口兼容旧 Linux v2 完整包：校验载荷后迁移聊天、设置、附件及工作区 files/HOME，丢弃 Linux 载荷并清空旧运行环境元数据。新导出与标准验证仍要求便携格式。
+
+备份页依次为本地、WebDAV、S3、提醒，默认打开本地。`data/sync/LocalBackupExport.kt` 持有本地导出的进度与结果，`service/BackupExportService.kt` 在前台服务中执行打包、写入用户选择的目标及临时文件清理，期间使用独立常驻通知；页面离开不取消任务，成功、失败或取消后移除通知。目标文件关闭且临时归档清理完成后才更新备份时间；系统终止服务时取消当前任务，不自动重放。回归入口为 `ui/pages/backup/BackupExportInstrumentedTest.kt`。
 
 已压缩附件采用 DEFLATE level 0，其他条目使用快速压缩；导出自检流式验证 TAR，不重复解压工作区。数据库快照遇忙重试，首次成功立即返回。
 

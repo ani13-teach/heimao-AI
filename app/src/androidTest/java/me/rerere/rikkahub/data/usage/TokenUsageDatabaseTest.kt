@@ -66,7 +66,7 @@ class TokenUsageDatabaseTest {
             assertEquals(10200L, totals.inputTokens)
             assertEquals(30L, totals.outputTokens)
             assertEquals(10230L, totals.totalTokens)
-            assertEquals(0.3, totals.cacheHitRate!!, 0.00001)
+            assertEquals(60.0 / 10200, totals.cacheHitRate!!, 0.00001)
             assertEquals(1000.0, totals.averageFirstTokenMs!!, 0.00001)
             assertTrue(dao.observeGroups(201, 300).first().isEmpty())
         } finally { database.close() }

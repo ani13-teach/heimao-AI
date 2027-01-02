@@ -32,6 +32,16 @@ interface MessageNodeDAO {
     @Query("SELECT * FROM message_node WHERE id = :nodeId AND conversation_id = :conversationId LIMIT 1")
     suspend fun getNodeByIdOfConversation(nodeId: String, conversationId: String): MessageNodeEntity?
 
+    @Query(
+        "SELECT * FROM message_node WHERE conversation_id = :conversationId " +
+            "AND node_index BETWEEN :startIndex AND :endIndex ORDER BY node_index ASC"
+    )
+    suspend fun getNodesInRange(
+        conversationId: String,
+        startIndex: Int,
+        endIndex: Int,
+    ): List<MessageNodeEntity>
+
     @Query("SELECT COALESCE(SUM(length(messages)), 0) FROM message_node WHERE conversation_id IN (:conversationIds)")
     suspend fun getSerializedLengthOfConversations(conversationIds: List<String>): Long
 

@@ -38,6 +38,7 @@ internal fun timeReminderId(sourceId: Uuid): Uuid = Uuid.parse(UUID.nameUUIDFrom
 internal fun applyTimeReminder(messages: List<UIMessage>): List<UIMessage> {
     val result = mutableListOf<UIMessage>()
     val tz = TimeZone.currentSystemDefault()
+    val existing = messages.filter { it.isSynthetic }.map { it.id }.toSet()
 
     var firstUserFound = false
     for (i in messages.indices) {
@@ -46,13 +47,15 @@ internal fun applyTimeReminder(messages: List<UIMessage>): List<UIMessage> {
             val currInstant = current.createdAt.toInstant(tz)
             if (!firstUserFound) {
                 firstUserFound = true
-                result.add(buildTimeReminderMessage(null, currInstant, current.id, current.createdAt))
+                if (timeReminderId(current.id) !in existing) {
+                    result.add(buildTimeReminderMessage(null, currInstant, current.id, current.createdAt))
+                }
             } else {
                 val previous = messages.take(i).last { !it.isSynthetic }
                 val prevInstant = previous.createdAt.toInstant(tz)
                 val gapSeconds = (currInstant - prevInstant).inWholeSeconds
 
-                if (gapSeconds > TIME_GAP_THRESHOLD_SECONDS) {
+                if (gapSeconds > TIME_GAP_THRESHOLD_SECONDS && timeReminderId(current.id) !in existing) {
                     result.add(buildTimeReminderMessage(gapSeconds, currInstant, current.id, current.createdAt))
                 }
             }

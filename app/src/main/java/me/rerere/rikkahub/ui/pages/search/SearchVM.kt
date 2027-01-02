@@ -4,6 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import android.app.Application
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.channels.Channel
@@ -17,6 +19,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.db.fts.MAX_MESSAGE_SEARCH_QUERY_LENGTH
 import me.rerere.rikkahub.data.db.fts.MessageSearchResult
 import me.rerere.rikkahub.data.db.fts.MessageSearchSort
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -29,6 +32,12 @@ private const val SORT_ORDER_PREF_KEY = "search_page_sort_order"
 enum class MessageSearchScope {
     CURRENT_ASSISTANT,
     ALL_ASSISTANTS,
+}
+
+enum class MessageSearchError {
+    QUERY_TOO_LONG,
+    SEARCH_FAILED,
+    REBUILD_FAILED,
 }
 
 private data class SearchRequest(
@@ -63,6 +72,8 @@ class SearchVM(
     )
         private set
     var results by mutableStateOf<List<MessageSearchResult>>(emptyList())
+        private set
+    var error by mutableStateOf<MessageSearchError?>(null)
         private set
     var isLoading by mutableStateOf(false)
         private set
@@ -124,27 +135,40 @@ class SearchVM(
             revision = ++searchRevision,
         )
         results = emptyList()
-        isLoading = request.query.isNotBlank() &&
+        error = if (request.query.trim().length > MAX_MESSAGE_SEARCH_QUERY_LENGTH) {
+            MessageSearchError.QUERY_TOO_LONG
+        } else null
+        isLoading = !isRebuilding && error == null && request.query.isNotBlank() &&
             (request.scope == MessageSearchScope.ALL_ASSISTANTS || request.assistantId != null)
         searchRequests.trySend(request)
     }
 
     fun rebuildIndex() {
+        if (isRebuilding) return
+        isRebuilding = true
+        rebuildProgress = 0 to 0
+        requestSearch()
         viewModelScope.launch {
-            isRebuilding = true
-            rebuildProgress = 0 to 0
             try {
                 conversationRepo.rebuildAllIndexes { current, total ->
                     rebuildProgress = current to total
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.e("SearchVM", "Search index rebuild failed", failure)
+                error = MessageSearchError.REBUILD_FAILED
+                return@launch
             } finally {
                 isRebuilding = false
             }
+            requestSearch()
         }
     }
 
     private suspend fun performSearch(request: SearchRequest) {
-        if (request.query.isBlank() ||
+        if (isRebuilding || request.query.isBlank() ||
+            request.query.trim().length > MAX_MESSAGE_SEARCH_QUERY_LENGTH ||
             (request.scope == MessageSearchScope.CURRENT_ASSISTANT && request.assistantId == null)
         ) return
         try {
@@ -154,6 +178,11 @@ class SearchVM(
                 assistantId = request.assistantId,
             )
             if (request.revision == searchRevision) results = matches
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.e("SearchVM", "Message search failed", failure)
+            if (request.revision == searchRevision) error = MessageSearchError.SEARCH_FAILED
         } finally {
             if (request.revision == searchRevision) isLoading = false
         }

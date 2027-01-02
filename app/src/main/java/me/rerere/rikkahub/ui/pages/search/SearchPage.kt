@@ -48,10 +48,10 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.db.fts.MAX_MESSAGE_SEARCH_QUERY_LENGTH
 import me.rerere.rikkahub.data.db.fts.MessageSearchResult
 import me.rerere.rikkahub.data.db.fts.MessageSearchSort
 import me.rerere.rikkahub.ui.components.nav.BackButton
@@ -141,6 +141,7 @@ fun SearchPage(vm: SearchVM = koinViewModel()) {
                 placeholder = { Text(stringResource(R.string.search_page_placeholder)) },
                 shape = RoundedCornerShape(50),
                 singleLine = true,
+                isError = vm.error == MessageSearchError.QUERY_TOO_LONG,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
                     onSearch = { vm.search() }
@@ -196,7 +197,7 @@ fun SearchPage(vm: SearchVM = koinViewModel()) {
                             )
                         }
                     }
-                    vm.searchQuery.isBlank() -> {
+                    vm.searchQuery.isBlank() && vm.error == null -> {
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
@@ -205,6 +206,27 @@ fun SearchPage(vm: SearchVM = koinViewModel()) {
                                 text = stringResource(R.string.search_page_hint),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    vm.error != null -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = when (vm.error) {
+                                    MessageSearchError.QUERY_TOO_LONG -> stringResource(
+                                        R.string.search_page_query_too_long,
+                                        MAX_MESSAGE_SEARCH_QUERY_LENGTH,
+                                    )
+                                    MessageSearchError.REBUILD_FAILED -> stringResource(R.string.search_page_rebuild_failed)
+                                    else -> stringResource(R.string.search_page_search_failed)
+                                },
+                                modifier = Modifier.padding(16.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
                             )
                         }
                     }
@@ -236,6 +258,7 @@ fun SearchPage(vm: SearchVM = koinViewModel()) {
                                             navController,
                                             chatId = Uuid.parse(result.conversationId),
                                             nodeId = result.nodeId?.let { Uuid.parse(it) },
+                                            messageId = result.messageId?.let { Uuid.parse(it) },
                                         )
                                     }
                                 )
@@ -295,34 +318,18 @@ private fun SortMenuButton(
 }
 
 @Composable
-private fun SearchResultItem(
+internal fun SearchResultItem(
     result: MessageSearchResult,
     onClick: () -> Unit,
 ) {
     val highlightColor = MaterialTheme.colorScheme.tertiaryContainer
     val untitled = stringResource(R.string.search_page_untitled)
-    val snippetText = buildAnnotatedString {
-        val snippet = result.snippet
-        var index = 0
-        while (index < snippet.length) {
-            val start = snippet.indexOf('[', index)
-            if (start == -1) {
-                append(snippet.substring(index))
-                break
+    val snippetText = remember(result.snippet, result.snippetHighlights, highlightColor) {
+        buildAnnotatedString {
+            append(result.snippet)
+            result.snippetHighlights.forEach { range ->
+                addStyle(SpanStyle(background = highlightColor), range.first, range.last + 1)
             }
-            if (start > index) {
-                append(snippet.substring(index, start))
-            }
-            val end = snippet.indexOf(']', start + 1)
-            if (end == -1) {
-                append(snippet.substring(start))
-                break
-            }
-            val matched = snippet.substring(start + 1, end)
-            withStyle(SpanStyle(background = highlightColor)) {
-                append(matched)
-            }
-            index = end + 1
         }
     }
     val formattedTime = remember(result.updateAt) {

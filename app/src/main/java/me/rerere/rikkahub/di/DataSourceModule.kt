@@ -25,6 +25,7 @@ import me.rerere.rikkahub.data.log.ChatLogStore
 import me.rerere.rikkahub.data.usage.TokenUsageDatabase
 import me.rerere.rikkahub.data.usage.TokenUsageStore
 import me.rerere.rikkahub.data.usage.UsageTrackingProvider
+import me.rerere.rikkahub.data.usage.CacheUsageStore
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.fts.MessageFtsManager
 import me.rerere.rikkahub.data.db.fts.SimpleDictManager
@@ -270,10 +271,12 @@ val dataSourceModule = module {
             java.io.File(context.noBackupFilesDir, "token_usage.db").absolutePath).build()
     }
     single { TokenUsageStore(get<TokenUsageDatabase>().usageDao()) }
+    single { CacheUsageStore(get<TokenUsageDatabase>().cacheSampleDao()) }
 
     single {
         val usageStore: TokenUsageStore = get()
-        ProviderManager(client = get(), context = get(), decorate = { UsageTrackingProvider(it, usageStore::record) })
+        val cacheStore: CacheUsageStore = get()
+        ProviderManager(client = get(), context = get(), decorate = { UsageTrackingProvider(it, usageStore::record, cacheStore = cacheStore) })
     }
 
     single {

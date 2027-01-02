@@ -36,6 +36,7 @@ import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.inPromptOrder
 import me.rerere.ai.provider.LogicalPrompt
 import me.rerere.ai.provider.CacheRequestOutcome
+import me.rerere.ai.provider.beginCacheRequest
 import me.rerere.ai.provider.observe
 import me.rerere.ai.provider.PromptCacheApi
 import me.rerere.ai.provider.observePromptCacheRequest
@@ -225,7 +226,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 .build()
         )
 
-        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.GEMINI, params, streaming = false)
+        val cacheCall = params.beginCacheRequest(request, requestBody, providerSetting, PromptCacheApi.GEMINI, streaming = false)
         cacheCall.observe {
             val response = client.newCall(request).await()
             cacheCall?.response(response)
@@ -288,7 +289,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         val responseId = Uuid.random().toString()
         val decoder = GoogleStreamDecoder(responseId, params.model.modelId)
 
-        val cacheCall = params.cacheDiagnostics?.begin(request, requestBody, providerSetting, PromptCacheApi.GEMINI, params, streaming = true)
+        val cacheCall = params.beginCacheRequest(request, requestBody, providerSetting, PromptCacheApi.GEMINI, streaming = true)
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
             cacheCall?.chunks(chunks)

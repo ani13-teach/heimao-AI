@@ -317,27 +317,6 @@ class CacheWireTracker(private val maxEntries: Int = 64) {
     }
 }
 
-private fun JsonObject.withoutClaudeCacheControls(): JsonObject {
-    fun strip(value: JsonElement): JsonElement = (value as? JsonObject)?.let { JsonObject(it - "cache_control") } ?: value
-    return JsonObject(mapValues { (field, value) ->
-        when (field) {
-            "tools", "system" -> (value as? JsonArray)?.let { JsonArray(it.map(::strip)) } ?: value
-            "messages" -> (value as? JsonArray)?.let { messages -> JsonArray(messages.map { value ->
-                val message = value as? JsonObject
-                val content = message?.get("content") as? JsonArray
-                if (message != null && content != null) JsonObject(message + ("content" to JsonArray(content.map(::strip)))) else value
-            }) } ?: value
-            else -> value
-        }
-    } - "cache_control")
-}
-
-private fun JsonElement.canonical(): JsonElement = when (this) {
-    is JsonObject -> JsonObject(toSortedMap().mapValues { it.value.canonical() })
-    is JsonArray -> JsonArray(map { it.canonical() })
-    else -> this
-}
-
 private val promptFields = listOf("tools", "system", "systemInstruction", "instructions", "messages", "input", "contents")
 private val affinityFields = listOf("session_id", "session-id", "x-client-request-id", "x-session-affinity", "x-session-id")
 

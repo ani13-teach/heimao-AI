@@ -72,6 +72,16 @@ data class Conversation(
         return messageNodes.firstOrNull { node -> node.messages.any { it.id == messageId } }
     }
 
+    fun selectMessage(nodeId: Uuid, messageId: Uuid): Conversation {
+        val target = messageNodes.firstOrNull { it.id == nodeId }
+            ?: error("Message node not found")
+        val index = target.messages.indexOfFirst { it.id == messageId }
+        require(index >= 0) { "Message not found in node" }
+        return copy(messageNodes = messageNodes.map { node ->
+            if (node.id == nodeId) node.copy(selectIndex = index) else node
+        })
+    }
+
     internal fun regenerationRange(messageId: Uuid): IntRange {
         val index = messageNodes.indexOfFirst { node -> node.messages.any { it.id == messageId } }
         require(index >= 0) { "Message not found" }

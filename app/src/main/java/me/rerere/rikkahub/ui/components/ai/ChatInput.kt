@@ -3,11 +3,7 @@ package me.rerere.rikkahub.ui.components.ai
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.content.MediaType
-import androidx.compose.foundation.content.ReceiveContentListener
-import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
-import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,6 +60,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dokar.sonner.ToastType
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
@@ -85,7 +82,6 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getChatModel
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.ui.components.ai.completion.ChatCompletionContext
 import me.rerere.rikkahub.ui.components.ai.completion.ChatCompletionItem
@@ -99,7 +95,6 @@ import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.ChatInputState
 import kotlin.uuid.Uuid
-import org.koin.compose.koinInject
 import kotlin.time.Duration.Companion.seconds
 
 @Composable
@@ -127,6 +122,7 @@ fun ChatInput(
     onResumeMessageQueue: () -> Unit = {},
 ) {
     val toaster = LocalToaster.current
+    val pendingLongText by state.longTextInput.pending.collectAsStateWithLifecycle()
     val assistant = settings.getAssistantById(conversation.assistantId) ?: return
     val chatModel = settings.getChatModel(conversation)
     val hazeTintColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -149,6 +145,7 @@ fun ChatInput(
     }
 
     fun sendMessage() {
+        if (state.longTextInput.isImporting) return
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         // 生成中如果输入框里有内容就排队发送，只有空输入才当作「停止」
@@ -156,6 +153,7 @@ fun ChatInput(
     }
 
     fun sendMessageWithoutAnswer() {
+        if (state.longTextInput.isImporting) return
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         if (loading && state.isEmpty()) onCancelClick() else onLongSendClick()
@@ -288,7 +286,7 @@ fun ChatInput(
                                 .testTag("chat_send_button")
                                 .clip(CircleShape)
                                 .combinedClickable(
-                                    enabled = showStop || !state.isEmpty(),
+                                    enabled = pendingLongText == null && (showStop || !state.isEmpty()),
                                     onClick = {
                                         sendMessage()
                                     }, onLongClick = {
@@ -297,11 +295,13 @@ fun ChatInput(
                                 )
                         ) {
                             val containerColor = when {
+                                pendingLongText != null -> MaterialTheme.colorScheme.surfaceContainerHigh
                                 showStop -> MaterialTheme.colorScheme.errorContainer
                                 state.isEmpty() -> MaterialTheme.colorScheme.surfaceContainerHigh
                                 else -> MaterialTheme.colorScheme.primary
                             }
                             val contentColor = when {
+                                pendingLongText != null -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                                 showStop -> MaterialTheme.colorScheme.onErrorContainer
                                 state.isEmpty() -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                                 else -> MaterialTheme.colorScheme.onPrimary
@@ -352,13 +352,13 @@ private fun ActionIconButton(
 }
 
 @Composable
-private fun TextInputRow(
+internal fun TextInputRow(
     state: ChatInputState,
     completionProviders: List<ChatCompletionProvider>,
     onSendMessage: () -> Unit,
 ) {
     val settings = LocalSettings.current
-    val filesManager: FilesManager = koinInject()
+    val inputContent = rememberChatInputContent(state)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -379,7 +379,7 @@ private fun TextInputRow(
                     Icon(
                         imageVector = HugeIcons.Cancel01,
                         contentDescription = stringResource(R.string.cancel_edit),
-                        modifier = Modifier.clickable { state.clearInput() }
+                        modifier = Modifier.clickable(enabled = !inputContent.importing) { state.clearInput() }
                     )
                 }
             }
@@ -388,45 +388,9 @@ private fun TextInputRow(
         var isFocused by remember { mutableStateOf(false) }
         var isFullScreen by remember { mutableStateOf(false) }
         var completionList by remember { mutableStateOf<ChatCompletionList?>(null) }
-        val receiveContentListener = remember(
-            settings.displaySetting.pasteLongTextAsFile, settings.displaySetting.pasteLongTextThreshold
-        ) {
-            ReceiveContentListener { transferableContent ->
-                when {
-                    transferableContent.hasMediaType(MediaType.Image) -> {
-                        transferableContent.consume { item ->
-                            val uri = item.uri
-                            if (uri != null) {
-                                state.addImages(
-                                    filesManager.createChatFilesByContents(
-                                        listOf(uri)
-                                    )
-                                )
-                            }
-                            uri != null
-                        }
-                    }
 
-                    settings.displaySetting.pasteLongTextAsFile && transferableContent.hasMediaType(MediaType.Text) -> {
-                        transferableContent.consume { item ->
-                            val text = item.text?.toString()
-                            if (text != null && text.length > settings.displaySetting.pasteLongTextThreshold) {
-                                val document = filesManager.createChatTextFile(text)
-                                state.addFiles(listOf(document))
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    }
-
-                    else -> transferableContent
-                }
-            }
-        }
-
-        LaunchedEffect(completionProviders, isFocused) {
-            if (!isFocused || completionProviders.isEmpty()) {
+        LaunchedEffect(completionProviders, isFocused, inputContent.importing) {
+            if (!isFocused || inputContent.importing || completionProviders.isEmpty()) {
                 completionList = null
                 return@LaunchedEffect
             }
@@ -474,12 +438,15 @@ private fun TextInputRow(
             )
         }
 
+        if (inputContent.importing) LongTextImportStatus()
         TextField(
             state = state.textContent,
+            inputTransformation = inputContent.transformation,
+            readOnly = inputContent.importing,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("chat_input")
-                .contentReceiver(receiveContentListener)
+                .contentReceiver(inputContent.receiveContentListener)
                 .onFocusChanged {
                     isFocused = it.isFocused
                 },
@@ -492,7 +459,7 @@ private fun TextInputRow(
                 imeAction = if (settings.displaySetting.sendOnEnter) ImeAction.Send else ImeAction.Default
             ),
             onKeyboardAction = {
-                if (settings.displaySetting.sendOnEnter && !state.isEmpty()) {
+                if (settings.displaySetting.sendOnEnter && !inputContent.importing && !state.isEmpty()) {
                     onSendMessage()
                 }
             },
@@ -505,6 +472,7 @@ private fun TextInputRow(
             trailingIcon = {
                 if (isFocused) {
                     IconButton(
+                        modifier = Modifier.testTag("chat_input_fullscreen_button"),
                         onClick = {
                             isFullScreen = !isFullScreen
                         }) {
@@ -514,7 +482,7 @@ private fun TextInputRow(
             },
         )
         if (isFullScreen) {
-            FullScreenEditor(state = state) {
+            FullScreenEditor(state = state, inputContent = inputContent) {
                 isFullScreen = false
             }
         }
@@ -604,7 +572,9 @@ private fun ChatInputState.applyCompletion(
 
 @Composable
 private fun FullScreenEditor(
-    state: ChatInputState, onDone: () -> Unit
+    state: ChatInputState,
+    inputContent: ChatInputContent,
+    onDone: () -> Unit,
 ) {
     BasicAlertDialog(
         onDismissRequest = {
@@ -642,9 +612,14 @@ private fun FullScreenEditor(
                             Text(stringResource(R.string.chat_page_save))
                         }
                     }
+                    if (inputContent.importing) LongTextImportStatus()
                     TextField(
                         state = state.textContent,
+                        inputTransformation = inputContent.transformation,
+                        readOnly = inputContent.importing,
                         modifier = Modifier
+                            .testTag("chat_input_fullscreen")
+                            .contentReceiver(inputContent.receiveContentListener)
                             .padding(bottom = 2.dp)
                             .fillMaxSize(),
                         shape = RoundedCornerShape(32.dp),

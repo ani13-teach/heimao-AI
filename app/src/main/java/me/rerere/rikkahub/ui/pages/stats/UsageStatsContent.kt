@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import me.rerere.rikkahub.data.usage.CacheReuseTotals
 import me.rerere.rikkahub.data.usage.UsageDateRange
 import me.rerere.rikkahub.data.usage.UsageGrouping
 import me.rerere.rikkahub.ui.theme.CustomColors
@@ -73,25 +74,31 @@ internal fun UsageStatsBody(
             state.totals.requests == 0L -> item(key = "empty") {
                 UsageEmptyState(onReset, onInfo = { showInfo = true })
             }
-            else -> {
-                item(key = "summary") { UsageSummaryCard(state.totals, onInfo = { showInfo = true }) }
-                item(key = "detailHeading") {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("用量明细", style = MaterialTheme.typography.titleMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            UsageGrouping.entries.forEach { grouping ->
-                                FilterChip(
-                                    selected = state.filter.grouping == grouping,
-                                    onClick = { onGrouping(grouping) },
-                                    label = { Text(if (grouping == UsageGrouping.PROVIDER) "按供应商" else "按模型") },
-                                )
-                            }
+            else -> item(key = "summary") {
+                UsageSummaryCard(state.totals, onInfo = { showInfo = true }, cacheReuse = state.cacheReuse)
+            }
+        }
+        if (!state.loading && !state.error && state.totals.requests > 0) {
+            item(key = "detailHeading") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("用量明细", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        UsageGrouping.entries.forEach { grouping ->
+                            FilterChip(
+                                selected = state.filter.grouping == grouping,
+                                onClick = { onGrouping(grouping) },
+                                label = { Text(if (grouping == UsageGrouping.PROVIDER) "按供应商" else "按模型") },
+                            )
                         }
                     }
                 }
-                items(state.rows, key = { "usage:${state.filter.grouping}:${it.key}" }) { row ->
-                    UsageDetailRow(row, if (state.filter.grouping == UsageGrouping.PROVIDER) providerDetails[row.key] else null)
-                }
+            }
+            items(state.rows, key = { "usage:${state.filter.grouping}:${it.key}" }) { row ->
+                UsageDetailRow(
+                    row,
+                    if (state.filter.grouping == UsageGrouping.PROVIDER) providerDetails[row.key] else null,
+                    state.cacheReuseRows[row.key] ?: CacheReuseTotals(),
+                )
             }
         }
     }
@@ -123,9 +130,11 @@ private fun UsageStatsInfo(onDismiss: () -> Unit) {
         title = { Text("统计说明") },
         text = {
             Text(
-                "缓存读取 Token 已包含在输入 Token 中，不应与输入重复相加。缓存命中率按明确上报缓存读取的请求输入量加权；未上报不视为零命中。\n\n" +
+                "缓存读取 Token 已包含在输入 Token 中，不应与输入重复相加。缓存命中率 = 所选时间范围内缓存读取 Token 总和 ÷ 全部输入 Token 总和，同时遵循供应商和模型筛选。未上报缓存读取的请求输入也计入分母，缺失的读取量不估算；全部未上报时显示“未上报”。\n\n" +
+                    "缓存复用效率 = 有效请求的缓存读取 Token 总和 ÷ 对应前次完整输入 Token 总和，按 Token 量加权。仅纳入已确认前缀完整延续、前次输入量已保存且计数有效的连续聊天请求，包含工具续跑和重试；首次预热、前缀变化或未知、失败、取消及缺失或异常计数不参与。该值是以前次输入量为基准的复用估计；本次还可能缓存上次回复等新增内容，因此可超过 100%，不截断，也不代表服务端故障率。\n\n" +
+                    "复用效率遵循当前日期、供应商和模型筛选，使用范围内全部有效历史记录。已有前次输入量的旧记录自动参与；更早缺少关联数据的记录无法可靠回算，不补零，没有有效记录时显示“暂无样本”。\n\n" +
                     "首字计时从流式请求开始到首次正文、思考或工具等响应，仅统计流式响应；没有计时样本时显示“暂无样本”。\n\n" +
-                    "仅统计此设备启用本功能后的文本模型请求，包含工具续跑、重试及辅助生成。未上报的用量不估算，删除聊天或清理运行日志不影响统计。日期按本地时区计算。",
+                    "仅统计此设备启用本功能后的文本模型请求，包含工具续跑、重试及辅助生成。未上报的用量不估算，删除聊天或清理运行日志不影响统计。“24小时”从当前时间向前滚动计算，其余日期按本地时区计算。",
                 modifier = Modifier.verticalScroll(rememberScrollState()),
             )
         },

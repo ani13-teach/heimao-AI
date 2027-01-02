@@ -94,6 +94,30 @@ class AggregateModelSettingsTest {
         assertEquals(message, json.decodeFromString<UIMessage>(json.encodeToString(message)))
     }
 
+    @Test fun `old settings use a 300 second aggregate timeout independently of ordinary retry`() {
+        val old = json.decodeFromString<Settings>("{}")
+        assertEquals(300, old.aggregateModelTimeoutSeconds)
+        val disabled = old.copy(autoRetryEnabled = false, autoRetryResumeEnabled = false)
+        assertEquals(300, disabled.aggregateModelTimeoutSeconds)
+    }
+
+    @Test fun `aggregate timeout survives preferences and full backup serialization`() {
+        for (seconds in listOf(1, 300, 789, Int.MAX_VALUE)) {
+            val restored = json.decodeFromString<Settings>(json.encodeToString(settings.copy(aggregateModelTimeoutSeconds = seconds)))
+            assertEquals(seconds, restored.aggregateModelTimeoutSeconds)
+            val preferences = mutablePreferencesOf()
+            preferences.writeSettings(restored)
+            assertEquals(seconds, preferences[SettingsStore.AGGREGATE_MODEL_TIMEOUT_SECONDS])
+            assertEquals(seconds.toLong() * 1_000L, restored.aggregateModelTimeoutMillis)
+        }
+    }
+
+    @Test fun `invalid stored timeout is narrowed to a positive duration`() {
+        val preferences = mutablePreferencesOf()
+        preferences.writeSettings(settings.copy(aggregateModelTimeoutSeconds = 0))
+        assertEquals(1, preferences[SettingsStore.AGGREGATE_MODEL_TIMEOUT_SECONDS])
+    }
+
     @Test fun `disabled candidates can stay in configuration for later recovery`() {
         assertNull(aggregate.validationError(settings.copy(providers = settings.providers.map { it.copyProvider(enabled = false) })))
     }

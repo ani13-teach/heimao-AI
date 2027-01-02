@@ -39,6 +39,7 @@ class UsageTrackingProvider(
     private val record: suspend (TokenUsageRecord) -> Unit,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val monotonicNanos: () -> Long = System::nanoTime,
+    private val cacheStore: CacheUsageStore? = null,
 ) : Provider<ProviderSetting> by delegate {
     override suspend fun generateText(
         providerSetting: ProviderSetting,
@@ -46,13 +47,15 @@ class UsageTrackingProvider(
         params: TextGenerationParams,
     ): TextGenerationResult {
         val startedAt = wallClock()
+        val cacheCall = cacheStore?.prepare(providerSetting, params)
         var usage: TokenUsage? = null
         try {
-            return delegate.generateText(providerSetting, messages, params).also {
+            return delegate.generateText(providerSetting, messages, cacheCall?.params ?: params).also {
                 usage = it.usage ?: it.message.usage
             }
         } finally {
             record(tokenUsageRecord(providerSetting, params.model, startedAt, usage, null))
+            cacheCall?.save?.invoke()
         }
     }
 
@@ -62,11 +65,12 @@ class UsageTrackingProvider(
         params: TextGenerationParams,
     ): Flow<StreamChunk> = flow {
         val startedAt = wallClock()
+        val cacheCall = cacheStore?.prepare(providerSetting, params)
         val startedNanos = monotonicNanos()
         var usage: TokenUsage? = null
         var firstTokenMs: Long? = null
         try {
-            delegate.streamText(providerSetting, messages, params).collect { chunk ->
+            delegate.streamText(providerSetting, messages, cacheCall?.params ?: params).collect { chunk ->
                 if (chunk is StreamChunk.Usage) {
                     val merged = usage.merge(chunk.usage)
                     usage = merged.copy(totalTokens = chunk.usage.totalTokens.takeIf { it > 0 } ?: merged.totalTokens)
@@ -78,6 +82,7 @@ class UsageTrackingProvider(
             }
         } finally {
             record(tokenUsageRecord(providerSetting, params.model, startedAt, usage, firstTokenMs))
+            cacheCall?.save?.invoke()
         }
     }
 }

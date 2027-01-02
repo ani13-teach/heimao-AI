@@ -37,8 +37,9 @@ class CacheRequestTransportTest {
         }
     }
 
-    private suspend fun run(api: String, stream: Boolean, client: OkHttpClient, diagnostics: CacheRequestDiagnostics, retries: Boolean = false) {
-        val params = TextGenerationParams(model = Model(modelId = "test", streamOutput = stream), cacheDiagnostics = diagnostics)
+    private suspend fun run(api: String, stream: Boolean, client: OkHttpClient, diagnostics: CacheRequestDiagnostics?,
+        retries: Boolean = false, observer: CacheSamplingObserver? = null) {
+        val params = TextGenerationParams(model = Model(modelId = "test", streamOutput = stream), cacheDiagnostics = diagnostics, cacheSamplingObserver = observer)
         val messages = listOf(UIMessage.user("private prompt"))
         val retry = if (retries) RetryPolicy(intervalMillis = 1, maxDurationMillis = 10_000, maxAttempts = 2) else null
         when (api) {
@@ -191,7 +192,11 @@ class CacheRequestTransportTest {
                     .body(payload("claude", stream, continuation = counter.getAndIncrement() == 0).toResponseBody(type.toMediaType())).build()
             }.build()
             try {
-                run("claude", stream, client, CacheRequestDiagnostics(CacheWireTracker(), "s", records::add))
+                val samples = CopyOnWriteArrayList<CacheSample>()
+                val observer = CacheSamplingTracker().observer("s", CacheSamplingContext("session", CacheSampleKind.CHAT, true), 1, samples::add)
+                run("claude", stream, client, CacheRequestDiagnostics(CacheWireTracker(), "s", records::add), observer = observer)
+                assertEquals(listOf(CacheSampleKind.CHAT, CacheSampleKind.INTERNAL), samples.map { it.kind })
+                assertEquals(listOf(100L, 100L), samples.map { it.inputTokens })
                 assertEquals(2, counter.get())
                 assertEquals(2, records.size)
                 assertEquals(listOf(1, 1), records.map { it.attempt })
@@ -199,6 +204,42 @@ class CacheRequestTransportTest {
                 assertEquals(CacheReadAssessment.NO_READ, records.last().assessment)
                 assertTrue(records.last().comparison.promptChanged!!)
                 assertEquals(100, records.last().usage!!.promptTokens)
+            } finally {
+                client.dispatcher.executorService.shutdown()
+                client.connectionPool.evictAll()
+            }
+        }
+    }
+    @Test(timeout = 30_000)
+    fun samplingWorksWithoutLogsAcrossAllProtocolsAndBothTransports() = runBlocking {
+        for (api in listOf("chat", "responses", "claude", "google")) for (stream in listOf(false, true)) {
+            val samples = CopyOnWriteArrayList<CacheSample>()
+            val bodies = CopyOnWriteArrayList<String>()
+            val type = if (stream) "text/event-stream" else "application/json"
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val buffer = okio.Buffer()
+                chain.request().body!!.writeTo(buffer)
+                bodies += buffer.readUtf8()
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .header("Content-Type", type).body(payload(api, stream).toResponseBody(type.toMediaType())).build()
+            }.build()
+            try {
+                run(api, stream, client, null)
+                val tracker = CacheSamplingTracker()
+                repeat(2) {
+                    val observer = tracker.observer("provider:model", CacheSamplingContext("session", CacheSampleKind.CHAT, true), 1, samples::add)
+                    run(api, stream, client, null, observer = observer)
+                }
+                assertEquals(2, samples.size)
+                assertEquals(CacheSampleReason.BASELINE, samples.first().reason)
+                assertEquals(CacheSampleReason.ELIGIBLE, samples.last().reason)
+                assertEquals(CacheSampleConfidence.A, samples.last().confidence)
+                assertEquals(100L, samples.last().reusableInputTokens)
+                assertEquals(0L, samples.last().cacheTokens)
+                assertEquals(100L, samples.last().inputTokens)
+                assertEquals(bodies.first(), bodies.last())
+                assertFalse(samples.toString().contains("private-key"))
+                assertFalse(samples.toString().contains("private prompt"))
             } finally {
                 client.dispatcher.executorService.shutdown()
                 client.connectionPool.evictAll()

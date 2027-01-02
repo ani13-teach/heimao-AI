@@ -81,7 +81,8 @@ import me.rerere.ai.provider.PromptCacheSection
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.ui.theme.JetbrainsMono
-import me.rerere.rikkahub.utils.formatNumber
+import me.rerere.rikkahub.utils.formatCompactTokens
+import me.rerere.rikkahub.utils.formatTokenCount
 import me.rerere.rikkahub.utils.plus
 import org.koin.androidx.compose.koinViewModel
 
@@ -321,12 +322,12 @@ private fun RequestUsageBody(entry: ChatLogEntry.RequestUsage) {
         true -> Unit
     }
     if (entry.usageReported != false) {
-        DetailRow(stringResource(R.string.chat_log_prompt_tokens), entry.promptTokens.formatNumber())
-        DetailRow(stringResource(R.string.chat_log_completion_tokens), entry.completionTokens.formatNumber())
+        DetailRow(stringResource(R.string.chat_log_prompt_tokens), entry.promptTokens.formatCompactTokens())
+        DetailRow(stringResource(R.string.chat_log_completion_tokens), entry.completionTokens.formatCompactTokens())
         val missingCache = entry.cacheUsageReported == false
-        DetailRow(stringResource(R.string.chat_log_cache_read), if (missingCache || entry.cacheReadReported == false) "未报告" else entry.cacheReadTokens.formatNumber())
-        DetailRow(stringResource(R.string.chat_log_cache_write), if (entry.cacheWriteReported == true || entry.cacheWriteTokens > 0) entry.cacheWriteTokens.formatNumber() else "未报告")
-        DetailRow(stringResource(R.string.chat_log_total_tokens), entry.totalTokens.formatNumber())
+        DetailRow(stringResource(R.string.chat_log_cache_read), if (missingCache || entry.cacheReadReported == false) "未报告" else entry.cacheReadTokens.formatCompactTokens())
+        DetailRow(stringResource(R.string.chat_log_cache_write), if (entry.cacheWriteReported == true || entry.cacheWriteTokens > 0) entry.cacheWriteTokens.formatCompactTokens() else "未报告")
+        DetailRow(stringResource(R.string.chat_log_total_tokens), entry.totalTokens.formatCompactTokens())
         DetailRow(stringResource(R.string.chat_log_cache_hit_rate), entry.cacheHitRate.toPercentText())
     }
     entry.cacheDiagnostic?.let { diagnostic ->
@@ -374,9 +375,9 @@ private fun CacheSummaryCard(summary: CacheLogSummary, modifier: Modifier = Modi
             DetailRow("报告用量", "${summary.usageReports}/${summary.steps}")
             DetailRow("报告缓存读取量", "${summary.cacheReports}/${summary.steps}")
             DetailRow("有缓存读取", "${summary.hitSteps}/${summary.cacheReports}")
-            DetailRow("已报缓存请求的输入", summary.inputTokens.toString())
-            DetailRow("缓存读取", summary.cacheReadTokens.toString())
-            DetailRow("缓存写入", if (summary.cacheWriteReports > 0) summary.cacheWriteTokens.toString() else "未报告")
+            DetailRow("已报缓存请求的输入", summary.inputTokens.formatTokenCount())
+            DetailRow("缓存读取", summary.cacheReadTokens.formatTokenCount())
+            DetailRow("缓存写入", if (summary.cacheWriteReports > 0) summary.cacheWriteTokens.formatTokenCount() else "未报告")
             DetailRow("缓存读取为零", summary.zeroReadSteps.toString())
             DetailRow("缓存读取未报告", summary.unreportedReadSteps.toString())
             DetailRow("输入用量回落请求", summary.inputDecreaseRequests.toString())

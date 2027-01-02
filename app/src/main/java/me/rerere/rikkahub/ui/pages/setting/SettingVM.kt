@@ -171,6 +171,13 @@ class SettingVM(
         }
     }
 
+    fun updateAggregateModelTimeout(seconds: Int) {
+        require(seconds > 0)
+        viewModelScope.launch {
+            settingsStore.transformLatest { current -> current.copy(aggregateModelTimeoutSeconds = seconds) }
+        }
+    }
+
     fun updateImageModel(modelId: Uuid) {
         viewModelScope.launch {
             settingsStore.transformLatest { it.copy(imageGenerationModelId = modelId) }

@@ -2136,6 +2136,18 @@ class ChatService(
         }
     }
 
+    suspend fun selectMessageNode(
+        conversationId: Uuid,
+        nodeId: Uuid,
+        messageId: Uuid,
+    ) {
+        initializeConversation(conversationId)
+        val owner = getConversationFlow(conversationId).value.assistantId
+        mutateConversation(conversationId, owner) { current ->
+            current.selectMessage(nodeId, messageId)
+        }
+    }
+
     suspend fun deleteMessage(
         conversationId: Uuid,
         messageId: Uuid,

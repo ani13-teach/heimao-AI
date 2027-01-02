@@ -3,6 +3,7 @@ package me.rerere.rikkahub.utils
 import org.apache.commons.text.StringEscapeUtils
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.text.DecimalFormat
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -60,6 +61,22 @@ fun Long.fileSizeToString(): String {
     }
     return "%.${precision}f %s".format(value, units[unitIndex])
 }
+
+internal fun Long.formatTokenCount(formatSmall: (Long) -> String = Long::toString): String =
+    formatTokenCount(millionThreshold = 1_000_001, formatSmall = formatSmall)
+
+internal fun Long.formatTokenCount(
+    millionThreshold: Long,
+    formatSmall: (Long) -> String = Long::toString,
+): String = when {
+    this > 1_000_000_000L -> DecimalFormat("0.##B").format(this / 1_000_000_000.0)
+    this >= millionThreshold -> DecimalFormat("0.##m").format(this / 1_000_000.0)
+    else -> formatSmall(this)
+}
+
+internal fun Int.formatTokenCount(): String = toLong().formatTokenCount()
+
+internal fun Int.formatCompactTokens(): String = toLong().formatTokenCount { formatNumber() }
 
 fun Int.formatNumber(): String {
     val absValue = kotlin.math.abs(this)

@@ -11,6 +11,7 @@ import kotlin.uuid.Uuid
 
 class ChatInputState {
     val textContent = TextFieldState()
+    val longTextInput = LongTextInputState(textContent, ::addFiles)
     var messageContent by mutableStateOf(listOf<UIMessagePart>())
     var editingMessage by mutableStateOf<Uuid?>(null)
     private var editingParts: List<UIMessagePart>? = null
@@ -29,6 +30,7 @@ class ChatInputState {
     }
 
     fun clearInput() {
+        longTextInput.reset()
         textContent.setTextAndPlaceCursorAtEnd("")
         messageContent = emptyList()
         editingMessage = null
@@ -39,14 +41,16 @@ class ChatInputState {
     fun isEditing() = editingMessage != null
 
     fun setMessageText(text: String) {
+        longTextInput.reset()
         textContent.setTextAndPlaceCursorAtEnd(text)
     }
 
     fun appendText(content: String) {
-        textContent.setTextAndPlaceCursorAtEnd(textContent.text.toString() + content)
+        setMessageText(textContent.text.toString() + content)
     }
 
     fun setContents(contents: List<UIMessagePart>) {
+        longTextInput.reset()
         val lastTextIndex = contents.indexOfLast { it is UIMessagePart.Text }
         val text = if (lastTextIndex >= 0) {
             (contents[lastTextIndex] as UIMessagePart.Text).text
@@ -96,7 +100,7 @@ class ChatInputState {
     }
 
     fun isEmpty(): Boolean {
-        return textContent.text.isEmpty()
+        return textContent.text.isEmpty() && messageContent.isEmpty()
     }
 
     fun addImages(uris: List<Uri>) {

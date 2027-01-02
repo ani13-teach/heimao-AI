@@ -18,4 +18,5 @@ data class MemoryContextEvent(
     val base: List<MemoryContextEntry>? = null,
     val upsert: List<MemoryContextEntry> = emptyList(),
     val deleted: List<Int> = emptyList(),
+    val ordinal: Int = 0,
 )
