@@ -87,9 +87,13 @@ ChatPage / ChatVM
 
 核心概念：Assistant 是助手配置；Conversation 是持久会话；MessageNode 持有可切换的备选消息；UIMessage 是含文本、图片、reasoning、tool 等 part 的消息。修改可见分支时，不能误把所有备选消息当作当前模型上下文。
 
+聊天页通过 `ConversationRepository.openHistory` 先读末尾 64 个节点，向上滚动时由 `ChatService.loadHistory` 在会话锁内补页。旧分支和工具结果随所属节点一起加载。`historyStart` 只表示尚未读取的前缀，不写入备份；生成、编辑和全历史操作先补齐，生成快照和正式保存均拒绝部分历史。`GenerationMessageSnapshot` 以请求内消息 ID 定位，流式界面合并在 `ChatVM.displayedConversation`，不能在此截断请求或延迟工具检查点。
+
+`ConversationNodeWriter` 将节点、布局和对应的全文索引与会话主表在同一事务内更新。最近提交的节点列表只保留弱引用；没有可用基线时分批比对数据库。切换备选消息只改选择位置，索引仍覆盖全部版本。
+
 底部和深度提示词注入、选中的历史引用由 `data/ai/PromptContextTimeline.kt` 保存为随原消息持久化的不可变快照。内容未变时复用首次位置，不在每轮重复追加；内容或启用状态改变时，在当前轮前追加替换或停用说明，保留此前已发送的前缀。深度注入仅在该上下文首次建立快照时按配置定位，后续固定原锚点；会话中途启用则追加到当前轮，工具续跑时追加到已记录的 part 边界之后。动态占位符先解析再比较，旧快照不重新替换。快照按助手、会话、原消息前缀和压缩块校验，分支或原文改变后不复用失效快照，压缩后重新建立当前状态。元数据写入现有 UIMessage JSON，随原消息在 Provider 请求前提交，不作为独立聊天消息展示，也不传入协议正文；不改变 Room 结构。时间提醒使用原消息时间和稳定 ID，首条或间隔超过一小时才生成，重复转换不会再插入同一提醒。系统提示、当前工作目录及工作区规则的实际展开结果由 `SystemPromptTimeline.kt` 保存首个系统快照；后续变化追加完整配置更新，明确使旧配置作废，系统前缀保持不变。工作区访问权限仍由客户端当前状态校验。`ContextInsertions.kt` 为提示词快照和记忆补丁共用的投影入口，记录工具消息的 part 边界与追加顺序，工具续跑增长时保留旧更新的位置。工具协议定义改变及压缩重建仍可能产生正常缓存失效。回归入口为 `PromptContextTimelineTest`、`SystemPromptTimelineTest`、`TimeReminderTransformerTest` 和 `PromptContextGenerationInstrumentedTest`。
 
-聚合模型由 `data/ai/AggregateGeneration.kt` 规划候选、识别超时切换并在上下文提交时保留半截回复。`Settings.aggregateModelTimeoutSeconds` 随 DataStore 和完整设置备份保存，旧设置默认 300 秒；常规页通过 `AggregateModelTimeoutSetting.kt` 编辑，与普通自动重试开关独立。`ai/provider/GenerationIdleTimeout.kt` 仅在 Provider 请求期间按单调时钟监控新载荷，正文、思考、工具参数或图片更新重置计时，用量、空分片与 SSE 心跳不重置；收到完成事件后停止监控，工具执行与本地上下文准备不计时。超时跳过同模型普通重试，交给聚合顺序切换；传输层 `partialResponseMessages` 复用断点续写，保留正文和已执行工具结果、丢弃未完成调用，并将续写要求追加到请求尾部。`GenerationIdleTimeoutTest`、`StreamIdleTimeoutIntegrationTest`、`AggregateTimeoutTest` 与 `AggregateModelSettingsTest` 覆盖计时、真实本地 HTTP、续写和设置兼容，界面回归为 `AggregateModelTimeoutInstrumentedTest`，真实生成链路回归为 `AggregateTimeoutGenerationInstrumentedTest`。
+聚合模型由 `data/ai/AggregateGeneration.kt` 规划候选、识别超时切换并在上下文提交时保留半截回复。候选优先使用当前分支上次完成回复的模型，其余按配置顺序排列；本轮候选不重复包含优先模型，全部失败后停止。`AggregateGenerationTest` 覆盖优先模型位于不同位置时的失败顺序及成功模型沿用。`Settings.aggregateModelTimeoutSeconds` 随 DataStore 和完整设置备份保存，旧设置默认 300 秒；常规页通过 `AggregateModelTimeoutSetting.kt` 编辑，与普通自动重试开关独立。`ai/provider/GenerationIdleTimeout.kt` 仅在 Provider 请求期间按单调时钟监控新载荷，正文、思考、工具参数或图片更新重置计时，用量、空分片与 SSE 心跳不重置；收到完成事件后停止监控，工具执行与本地上下文准备不计时。超时跳过同模型普通重试，交给聚合顺序切换；传输层 `partialResponseMessages` 复用断点续写，保留正文和已执行工具结果、丢弃未完成调用，并将续写要求追加到请求尾部。`GenerationIdleTimeoutTest`、`StreamIdleTimeoutIntegrationTest`、`AggregateTimeoutTest` 与 `AggregateModelSettingsTest` 覆盖计时、真实本地 HTTP、续写和设置兼容，界面回归为 `AggregateModelTimeoutInstrumentedTest`，真实生成链路回归为 `AggregateTimeoutGenerationInstrumentedTest`。
 
 聊天模型由 `data/datastore/ConversationModel.kt` 统一按会话选择、所属助手默认、全局默认的顺序解析，使用会话所属助手而非全局当前助手。聊天页换模型通过 `ChatService.setChatModel` 和 Repository 的专列更新保存 `Conversation.chatModelId` 至 `ConversationEntity.chat_model_id`，成功后通过 `SettingsStore.updateAssistantModel` 将该模型记为所属助手的新会话默认值；选择后即使尚未发消息也会持久化。切回旧会话只读取其选择，不修改新会话默认值。普通保存及生成检查点保留数据库中的模型选择；选择保存与生成保存共用会话锁，页面离开不取消保存。已删除模型保留失效状态，重新选择后再发送；聚合重试及工具续跑保留原有显式模型优先级。分叉继承来源会话模型，聊天导出及完整备份携带该选择。回归入口为 `ConversationModelTest`、`ConversationModelSelectionTest`、`ConversationRegularUpdateMergeTest`、设备 `ConversationModelPersistenceTest` 和 `Migration_32_33_Test`。
 
@@ -104,7 +108,7 @@ ChatPage / ChatVM
 
 缓存采样与用量账目独立；统计页订阅缓存样本的全量聚合，展示“缓存复用效率”和有效请求数，不展示单次命中率中位数。生成入口仅为聊天设置 `cacheSamplingContext`，标题、摘要等辅助生成不进入采样。统一装饰器通过 `CacheUsageStore` 为一次上层调用安装观测器；各协议在最终请求体构造后调用 `beginCacheRequest`，逐个实际协议请求结束时形成样本，在上层调用结束的不可取消 IO 段批量入库。HTTP 客户端内部重连和重定向不另计数。采集独立于运行日志，原有 Token 账目不重复累计。
 
-`CacheSamplingTracker` 以会话、实际供应商、模型及接口维护最多 64 个已成功完成的请求参照；无论是否命中过缓存、是否上报缓存计数，成功请求均可更新参照。失败、取消不替换参照，较早开始但较晚完成的请求不覆盖新参照。重启或淘汰后显式记录重新建立基准。实际请求的系统/工具和配置相同、历史消息完整保留且仅追加或完全相同，才确认前缀关系。Claude 协议允许位置的缓存标记先移除后比较，工具参数内同名字段仍按内容比较；规范化与现有缓存诊断共用 `CachePromptEncoding.kt`。进程内指纹不落库；服务端托管历史、无法解析的提示布局或超过 2048 条实际消息时归入 C，明确缓存关闭时不估算前缀；这些记录的有效用量仍参与中位数。更换端点、API 模型或缓存策略形成独立配置分段；客户端凭据变化时不确认当次前缀。
+`CacheSamplingTracker` 以会话、实际供应商、模型及接口维护最多 64 个已成功完成的请求参照；无论是否命中过缓存、是否上报缓存计数，成功请求均可更新参照。失败、取消不替换参照，较早开始但较晚完成的请求不覆盖新参照。重启或淘汰后显式记录重新建立基准。系统提示、工具定义和参与比较的配置相同，历史消息原样保留且仅追加或完全相同，才确认前缀关系。前缀采样忽略各协议的最大输出 Token 设置：Chat Completions 的 `max_tokens` / `max_completion_tokens`、Responses 的 `max_output_tokens`、Claude 的 `max_tokens` 和 Gemini 的 `generationConfig.maxOutputTokens`。同名的工具参数、历史内容及 Gemini 的其他生成配置仍参与比较。Claude 协议允许位置的缓存标记先移除后比较，工具参数内同名字段仍按内容比较；规范化与现有缓存诊断共用 `CachePromptEncoding.kt`。进程内指纹不落库；服务端托管历史、无法解析的提示布局或超过 2048 条实际消息时归入 C，明确缓存关闭时不估算前缀；这些记录的有效用量仍参与中位数。更换端点、API 模型或缓存策略形成独立配置分段；客户端凭据变化时不确认当次前缀。
 
 A级要求前缀已确认且前次实际总输入计数已知；B级保留前缀已确认但前次计数未知的请求。采集不再按模型名称、接口或预设缓存门槛决定 A/B，自定义模型别名与短输入同样可成为 A 级。旧版 `BELOW_THRESHOLD` 记录按 B 保留在宽松计算中，不改写原记录。无法确认前缀的 C 类不参与前缀复用效率，但只要本次计数有效即可参与中位数。采样不改变请求或启用后台调用。缺失用量、缺失读取计数、异常输入或读取计数分别记录；负数、零输入和读取大于输入不作为命中样本。
 
@@ -112,7 +116,7 @@ A级要求前缀已确认且前次实际总输入计数已知；B级保留前缀
 
 底层 `loadSummary` 保留最近 100 次普通聊天候选窗口的前缀复用计算，供原采样接口使用。统计页的“缓存复用效率”使用 `CacheSampleDao.observeReuseGroups`：在完整日期范围内选取 candidate、ELIGIBLE、A 级且前次输入量已知的请求，包含普通聊天、工具和内部续跑，按有效缓存读取总和除以对应前次完整输入总和计算；通过 `CacheReuse.kt` 组合供应商、模型和汇总，按 Token 量加权，无 100 条窗口限制。`CacheSamplingTracker` 在完整前缀关系已确认、前次实际输入量为已知正数时，随请求样本保存前次输入量，不限制模型名称、接口或预设缓存门槛。页面聚合排除前次输入量超过本次输入、负数、缺失及缓存读取超过本次完整输入的记录；读取超过前次输入仍保留，因本次可能缓存上次输出等新增内容，比值可超过 100%，不截断。明确零命中保留，无有效样本显示“暂无样本”。历史中已存 `reusableInputTokens` 的有效记录自动纳入；更早记录缺少会话及前后请求关联，不能按相邻时间或固定增长量可靠回填。筛选使用本次请求开始时间，前次请求可位于日期范围外。该值以前次输入量为参照，不能单独判定客户端或服务端故障。
 
-数据计算位于 `data/usage/CachePerformance.kt`、存储为 `CacheUsageStore.kt` 与 `CacheSampleDao.kt`。相关回归包括 ai `CacheSamplingTrackerTest`、`CacheRequestTransportTest`，app `CachePerformanceTest`、`CacheReuseTest`，设备 `CacheSampleDatabaseTest`、`CachePerformanceInstrumentedTest` 及原有用量测试。旧版用量无法可靠回填成缓存样本。
+数据计算位于 `data/usage/CachePerformance.kt`、存储为 `CacheUsageStore.kt` 与 `CacheSampleDao.kt`。相关回归包括 ai `CacheSamplingTrackerTest`、`CacheOutputLimitTest`、`CacheRequestTransportTest`，app `CachePerformanceTest`、`CacheReuseTest`，设备 `CacheSampleDatabaseTest`、`CachePerformanceInstrumentedTest` 及原有用量测试。旧版用量无法可靠回填成缓存样本。
 
 聊天生图通过 `generate_image`、`edit_image` 和 `list_chat_images` 工具接入。每个助手在“本地工具 → 聊天绘图”中独立开关，`Assistant.enableChatImages` 默认开启并随助手设置保存；关闭后不注册这三项工具，也不注入其系统说明，旧任务手动重试同样检查开关。独立生图页沿用全局模型设置。`generate_image` 仅接收必填 `prompt` 和可选 `size`、`count`，始终从文字创建图片；旧调用多带的图片编号或保留构图字段会被忽略，不查询参考图。`edit_image` 接收参考图编号，省略时使用当前分支最近的图片；保留人物或构图也使用该工具。按相同文字重画时，先用 `list_chat_images` 取得原提示词和尺寸，再显式传给 `generate_image`。`ChatImageTools.kt` 从当前选中原件解析图片编号与历史要求，`ChatImageExecution.kt` 在发送请求前及每张成图保存后同步提交任务状态，`ImageGenerationService.kt` 与独立生图页共用 OpenAI 兼容图片接口。任务要求、参考编号和状态存入工具 metadata，成图作为托管附件保存在工具输出中，随聊天导出与备份，无新增数据库表。文字模型接收图片编号，看图模型可接收成图；上下文摘要不影响工具从原件查找图片。生图模型及参考图能力在模型配置页设置。图片请求关闭连接失败自动重发，同一用户轮内相同请求复用任务记录；手动重试建立新工具调用并保留原要求。文生图省略尺寸时使用 `auto`；图生图省略尺寸时依次取 `previous_image_id` 的已存尺寸、第一张参考图的已存生成尺寸、`auto`，显式 `auto` 覆盖继承。参数定义限定标准像素格式，执行前兼容乘号、大写 X 与分隔符两侧空格。参数错误返回 `status=invalid_arguments`、`request_submitted=false`、字段及原值，并接入工具校验反馈；程序按已保存的失败工具组限制同一真实用户轮内最多纠正一次，再次失败后关闭工具调用并说明未完成部分。实际生图失败、取消和中断仍需用户明确要求重试。
 
@@ -155,9 +159,13 @@ A级要求前缀已确认且前次实际总输入计数已知；B级保留前缀
 
 日志 JSON 导出去掉缩进和可由默认值恢复的空字段，保留必需空字段、原始 JSON 中有意义的空值、零值、布尔值及全部错误记录；旧读取器继续使用 schema 7。
 
-Code Mode 的 MCP 结果转换失败由 `data/ai/mcp/McpResultDiagnostics.kt` 附带调用输入与响应诊断交给现有失败回调，`ChatLogStore` 通过 `data/log/McpResultDiagnostic.kt` 构造同一条 `ToolFailure`，保留原异常类型、实际执行参数及服务器编号，失败阶段为 `MCP_RESULT`。新增可选 `mcpResult` 字段属于 ERROR 类别，不依赖 CACHE／REASONING；关闭 ERROR 或调用成功时不采集响应。诊断保留 `isError` 的空值／真假、解析原因、全部内容块的类型计数、前 16 块的类型与文本片段、结构化返回片段，以及原始字符数、截断和省略块数。先遮盖输入及配置中已知凭据和常见敏感字段，再按每项 8192、合计 32768 字符限制片段；不保存非文本内容块的二进制数据。导出沿用错误条目的序列化，不需要任何请求日志。回归入口为 app `data/ai/mcp/McpResultDiagnosticsTest.kt`、`data/log/McpResultDiagnosticTest.kt` 和现有 `CodemodeMcpResultTest.kt`。
+Code Mode 的 MCP 结果转换失败由 `data/ai/mcp/McpResultDiagnostics.kt` 附带调用输入与响应诊断交给 `NestedToolObservation`，`ChatLogStore` 通过 `data/log/McpResultDiagnostic.kt` 构造同一条 `ToolFailure`，保留原异常类型、实际执行参数及服务器编号，失败阶段为 `MCP_RESULT`。新增可选 `mcpResult` 字段属于 ERROR 类别，不依赖 CACHE／REASONING；关闭 ERROR 或调用成功时不采集响应。诊断保留 `isError` 的空值／真假、解析原因、全部内容块的类型计数、前 16 块的类型与文本片段、结构化返回片段，以及原始字符数、截断和省略块数。先遮盖输入及配置中已知凭据和常见敏感字段，再按每项 8192、合计 32768 字符限制片段；不保存非文本内容块的二进制数据。导出沿用错误条目的序列化，不需要任何请求日志。回归入口为 app `data/ai/mcp/McpResultDiagnosticsTest.kt`、`data/log/McpResultDiagnosticTest.kt` 和现有 `CodemodeMcpResultTest.kt`。
 
 回归测试：app `data/ai/codemode/CodemodeApiTest.kt`、`data/ai/codemode/CodemodeToolRoutingTest.kt`、`data/ai/codemode/CodemodeRunnerTest.kt`、设备 `data/ai/codemode/CodemodeInstrumentedTest.kt`，以及现有 `CodemodeContextCompressionTest.kt`、`ToolInvocationExecutorTest.kt` 和 `CodemodeToolContentTest.kt`。
+
+普通工具由 `GenerationHandler` 收尾，Code Mode 由 `observeNestedTool` 包住参数校验、执行及返回值转换。每个调用独享 `ToolCallInputContext`，MCP 在其中补齐服务编号、归一化参数、耗时及转成文本返回的错误。托管调用由外层记录一次终态，直连调用由 MCP 自行记录错误。`workspace_search` 只在 RE2 编译失败时给出转义或字面匹配提示，不重写查询。
+
+`ChatLogStore` 在 ERROR 开启时异步合并工具统计。`ToolStatsFile` 保存按分钟归并的计数和毫秒直方图，读取最近 24 小时，启动压实，清空日志同步清除。统计单位为进入执行的工具，不计校验失败、取消、脚本外壳及辅助查询；冷却拦截计一次失败；一次调用中多次限流只计一次，重试按额外换钥次数、恢复按最终成功的调用数统计。P95 取第 ceil(0.95 × N) 个耗时。导出保留 schema 7 与原 `requestCount`（缓存样本数），增加 `cacheRequestCount`、`toolCallCount` 与 `toolStatistics`，不从旧错误推算成功率。测试入口：`ToolStatisticsTest`、`ToolInputLoggingInstrumentedTest`、`ToolStatisticsInstrumentedTest`、`WorkspaceSearchHintTest`。
 
 ### MCP 多密钥
 
@@ -165,7 +173,11 @@ Code Mode 的 MCP 结果转换失败由 `data/ai/mcp/McpResultDiagnostics.kt` �
 
 `McpKeyRotation` 统一分配密钥；轮换位置、冷却截止时间、失效与额度状态存入本机 `mcp_key_runtime` 私有设置，只记录凭据绑定的 SHA-256 摘要，不重复保存密钥。密钥内容、地址或传递方式变化后，旧状态不再适用。密钥列表仍随主设置备份，运行状态单独保存在本机。
 
-`McpKeySessionPool` 按密钥复用独立 MCP 会话，最多同时执行 4 项、按需缓存 20 个连接，闲置 5 分钟后由定时清理关闭。修改或删除凭据后，已开始的调用完成再关闭旧连接。一次调用最多选择 3 条不同密钥，总时限 30 秒；取消立即停止后续尝试。明确的认证、限流、额度错误更新密钥状态，网络、普通权限和参数错误不切换。HTTP `Retry-After` 支持秒数和日期；服务明确提供恢复时间时按时恢复，否则限流默认冷却 60 秒，失效与额度用尽需修改或补充后重新检查。
+`McpKeySessionPool` 按密钥复用独立 MCP 会话，最多同时执行 4 项、按需缓存 20 个连接，闲置 5 分钟后由定时清理关闭。修改或删除凭据后，已开始的调用完成再关闭旧连接。一次调用最多选择 3 条不同密钥，总时限由常规页的“MCP 请求超时时间”设置，默认 30 秒；取消立即停止后续尝试。明确的认证、限流、额度错误更新密钥状态，网络、普通权限和参数错误不切换。HTTP `Retry-After` 支持秒数和日期；服务明确提供恢复时间时按时恢复，否则限流默认冷却 60 秒，失效与额度用尽需修改或补充后重新检查。
+
+普通连接按服务配置在进程内冷却，多密钥按原有单钥状态轮换。两者识别 Parallel 免费层限流，优先遵循 HTTP `Retry-After`，否则免费层按 60～960 秒退避；普通连接无恢复时间的额度或密钥错误暂停 5 分钟，OAuth 授权仍走原流程。`McpServiceGuard` 在两次连续非排队超时后暂停服务 30 秒；更换配置清除旧状态，工具元数据变化不重置。`McpCallTrace` 使用单调时钟记录排队、传输启动、协议初始化与工具同步、等待响应和结果处理；复用连接不会重新计握手。失败记录的 `input.mcpTiming` 包含阶段、总耗时和每次尝试的分类，不含凭据。回归入口为 `McpServiceGuardTest` 与本地 HTTP/SSE 集成测试。
+
+`Settings.mcpRequestTimeoutSeconds` 接入 DataStore 与完整设置备份，旧设置默认 30 秒。常规页的 `McpRequestTimeoutSetting.kt` 接受正整数秒数，保存后从下一次调用生效；`McpManager` 为密钥池提供最新设置，普通连接通过 `McpSessionRegistry` 读取同一值，两条路径的 SDK 请求时限同步使用该配置，MCP 传输不再使用固定的读取超时。Code Mode 仍独立执行脚本时限，不由此设置覆盖。`McpRequestTimeout.kt` 统一超时提示并保留父协程取消语义，多密钥尝试共用一次调用的总预算。相关回归为 `McpRequestSettingsTest`、`McpRequestTimeoutTest`、`McpKeySessionPoolTest` 和界面 `McpRequestTimeoutInstrumentedTest`。
 
 `McpKeyClientFactory` 同时支持 Streamable HTTP 与 SSE；SSE 的后续消息请求也带上所选凭据。各凭据发现的工具名称与输入参数需一致，用户主动刷新工具时更新基准。连接检查只执行连接和工具发现；调用时继续根据实际结果更新额度和限流状态。
 
@@ -247,7 +259,7 @@ Python 运行临时目录位于工作区外的本次执行目录，完成后自�
 - 发送请求时按记忆开关过滤工具定义与历史调用；旧版分层工具调用及结果始终从请求中移除，并将旧 `memory_tool` 输入、结果收敛为普通字段。关闭记忆时移除历史记忆工具调用。原聊天记录保留。摘要格式 v3 不收录记忆工具输入与结果；旧摘要来源涉及当前模式不允许的记忆信息时回到原文重新处理。
 - 普通记忆缓存优先保留会话前缀：初始基线固定在系统提示之后，修改和删除按编号在发生位置追加修订，后续工具调用与问答继续向后增长。记忆基线、修订及其来源校验随消息 JSON 保存，重启恢复同一排列；新生成的记忆块使用紧凑 JSON，修订仅附带简短应用规则，已有持久记忆块的正文逐字保留；取消按 4 KiB 自动合并，仅在上下文压缩建立新摘要时重建记忆基线。候选状态与请求原件一起提交成功后才发送，失败重试复用已保存状态。
 - 历史参考与普通记忆是不同机制。FTS5 使用 `simple` tokenizer 与 jieba 查询，不是全库 Embedding。
-- AI 历史搜索限当前助手、排除当前会话并控制同会话命中；App 消息搜索默认当前助手，可切换所有助手，同时匹配标题（包含匹配）与正文（FTS）。搜索结果的时间展示与排序统一读取会话主表 `conversationentity.update_at`，不使用可能混有旧版文字时间戳的 FTS 时间列。索引可覆盖备选消息，不等同于总结的可见分支选择。
+- AI 历史搜索限当前助手、排除当前会话并控制同会话命中；App 消息搜索默认当前助手，可切换所有助手，同时匹配标题（包含匹配）与正文（FTS）。搜索结果的标题取自会话主表，时间展示与排序统一读取会话主表 `conversationentity.update_at`，不使用可能混有旧版文字时间戳的 FTS 时间列。索引可覆盖备选消息，不等同于总结的可见分支选择。
 - 消息搜索输入超过 200 字时保留输入并提示缩短，查询失败可在原页面重试。命中备用回答时按节点与消息编号选择对应版本。重建索引使用整次 Room 事务，取消或失败回滚原索引，成功后自动刷新当前查询；索引写入与外层事务共用 Room 调度，避免跨线程嵌套事务。
 - 标题包含匹配对 `%`、`_` 与反斜线按字面搜索。`data/db/fts/MessageSearchSnippet.kt` 将每次查询独立的 FTS 标记解析为原文及高亮范围；标题摘要按普通文本返回，界面不解析原文方括号。
 - AI `conversation_read` 由 `data/repository/ConversationMessageWindow.kt` 按节点顺序读取有界窗口：命中节点返回指定消息，邻接节点只取当前选中版本，保留助手归属校验。`data/ai/tools/ConversationReadContent.kt` 优先保留命中消息，再按距离补邻接内容；每条最多 4000 字符，正文总量最多 12000 字符。搜索返回实际命中文字 `match_text`，读取时传入可围绕命中位置截取；返回 `offset`、`total_characters` 和 `truncated`，命中消息有后续正文时返回 `next_offset`，可用原编号及 `offset` 继续读取。旧调用可省略新增参数。回归入口为 `ConversationReadContentTest`、`MessageSearchSnippetTest`、`ConversationSearchSelectionTest`、`MessageFtsManagerQueryTest`，设备测试为 `MessageSearchContentInstrumentedTest`、`MessageSearchRecoveryInstrumentedTest`、`SearchResultItemInstrumentedTest` 和 `SearchPageInstrumentedTest`。
@@ -341,6 +353,7 @@ python -m unittest discover -s app/src/androidTest/python -p 'test_workspace_*.p
 | 内置 CSV/JSON/文本处理与路径 | app `data/workspace/WorkspaceNativeFilesTest.kt`、`data/ai/tools/WorkspaceNativeToolsTest.kt`、`data/ai/tools/WorkspaceToolsTest.kt`；workspace `WorkspaceNativeReaderTest.kt` |
 | Python 路径、依赖共享与持久保存、进程终止与取消 | `app/src/androidTest/python/test_workspace_runner.py`、`test_workspace_packages.py`；app 设备 `data/workspace/python/AndroidWorkspacePythonExecutorTest.kt` |
 | 工作区浏览、保存冲突与预览 | workspace `WorkspaceBrowserEditingTest.kt`、`WorkspaceRuntimeFilesTest.kt`；app `ui/pages/extensions/workspace/WorkspacePreviewTest.kt`；设备 `ui/pages/extensions/workspace/WorkspaceExperienceInstrumentedTest.kt` |
+| 会话窗口、流式映射、增量保存和图片 | app `GenerationMessageSnapshotTest`、`LongConversationProbeTest`；设备 `GenerationConversationDeletionTest`、`AttachmentMemoryTest` |
 | FTS 隔离 | app `data/db/fts/MessageFtsManagerQueryTest.kt` |
 | 记忆与缓存 | app `data/ai/MemoryModeTest.kt`、`MemoryIsolationTest.kt`、`MemorySnapshotTest.kt`、`MemoryCacheContinuationTest.kt` |
 | 总结与临时上下文 | app `data/summary/ConversationSummaryTest.kt`、`data/ai/GenerationHandlerContextTest.kt` |

@@ -1,6 +1,18 @@
 package me.rerere.rikkahub
 
 import android.app.Application
+import android.content.ComponentCallbacks2
+import android.os.Build
+import coil3.SingletonImageLoader
+import coil3.memory.MemoryCache
+import coil3.ImageLoader
+import coil3.gif.AnimatedImageDecoder
+import coil3.gif.GifDecoder
+import coil3.network.cachecontrol.CacheControlCacheStrategy
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
+import coil3.svg.SvgDecoder
+import okhttp3.OkHttpClient
 import android.util.Log
 import androidx.compose.foundation.ComposeFoundationFlags
 import androidx.compose.runtime.Composer
@@ -49,7 +61,34 @@ private const val TAG = "RikkaHubApp"
 const val CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID = "chat_completed"
 const val CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID = "chat_live_update"
 
-class RikkaHubApp : Application() {
+class RikkaHubApp : Application(), SingletonImageLoader.Factory {
+    @Volatile private var images: MemoryCache? = null
+    private val maintenance = Dispatchers.IO.limitedParallelism(1)
+
+    override fun newImageLoader(context: android.content.Context): ImageLoader =
+        ImageLoader.Builder(context)
+            .crossfade(true)
+            .components {
+                add(
+                    OkHttpNetworkFetcherFactory(
+                        callFactory = { get<OkHttpClient>() },
+                        cacheStrategy = { CacheControlCacheStrategy() },
+                    )
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(AnimatedImageDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
+                add(SvgDecoder.Factory(scaleToDensity = true))
+            }
+            .build().also { images = it.memoryCache }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) images?.clear()
+    }
+
     @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate() {
         // Compose 1.12 的 Android View 焦点接管路径会在 AndroidView 被移除时同步发起二维焦点搜索,
@@ -156,7 +195,7 @@ class RikkaHubApp : Application() {
     }
 
     private fun cleanupPendingArchiveArtifacts() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        get<AppScope>().launch(maintenance) {
             runCatching {
                 WorkspaceArchiveCleanup.cleanupPending(this@RikkaHubApp)
             }.onFailure {
@@ -207,7 +246,7 @@ class RikkaHubApp : Application() {
     }
 
     private fun pruneExpiredChatLogs() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        get<AppScope>().launch(maintenance) {
             runCatching {
                 get<ChatLogStore>().pruneExpired()
             }.onFailure {
@@ -217,7 +256,7 @@ class RikkaHubApp : Application() {
     }
 
     private fun syncManagedFiles() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        get<AppScope>().launch(maintenance) {
             runCatching {
                 get<FilesManager>().syncFolder()
             }.onFailure {

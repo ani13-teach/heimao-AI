@@ -17,7 +17,7 @@ import io.modelcontextprotocol.kotlin.sdk.types.Implementation
 import io.modelcontextprotocol.kotlin.sdk.types.Tool
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Duration.Companion.milliseconds
 
 internal class McpKeyClientFactory(httpClient: HttpClient) {
     private val client = httpClient.config {
@@ -49,13 +49,13 @@ internal class McpKeyClientFactory(httpClient: HttpClient) {
         return object : McpKeyClient {
             override val sdkClient: Client get() = sdk
             override suspend fun connect(): List<Tool> {
-                sdk.connect(transport)
+                sdk.connect(transport.timedStart())
                 return sdk.listTools().tools
             }
             override suspend fun listTools(): List<Tool> = sdk.listTools().tools
-            override suspend fun callTool(name: String, args: JsonObject): CallToolResult = sdk.callTool(
+            override suspend fun callTool(name: String, args: JsonObject, timeoutMillis: Long): CallToolResult = sdk.callTool(
                 CallToolRequest(params = CallToolRequestParams(name = name, arguments = args)),
-                RequestOptions(timeout = 30.seconds),
+                RequestOptions(timeout = timeoutMillis.milliseconds),
             )
             override suspend fun close() { sdk.close() }
         }

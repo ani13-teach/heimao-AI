@@ -120,7 +120,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, me
     val scope = rememberCoroutineScope()
 
     val setting by vm.settings.collectAsStateWithLifecycle()
-    val conversation by vm.conversation.collectAsStateWithLifecycle()
+    val conversation by vm.displayedConversation.collectAsStateWithLifecycle(vm.conversation.value)
     val summarySources by vm.summarySources.collectAsStateWithLifecycle()
     val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
     val processingStatus by vm.processingStatus.collectAsStateWithLifecycle()
@@ -185,13 +185,17 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, me
     LaunchedEffect(nodeId, messageId, conversation.messageNodes.size) {
         if (!vm.chatListInitialized && conversation.messageNodes.isNotEmpty()) {
             if (nodeId != null) {
+                if (conversation.historyStart > 0) {
+                    vm.loadHistory()
+                    return@LaunchedEffect
+                }
                 val index = conversation.messageNodes.indexOfFirst { it.id == nodeId }
                 if (index >= 0) {
                     if (messageId != null) vm.selectSearchResult(nodeId, messageId)
                     chatListState.scrollToItem(index)
                 }
             } else {
-                chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+                chatListState.requestScrollToItem(conversation.messageNodes.size + 5)
             }
             vm.chatListInitialized = true
         }
@@ -325,7 +329,8 @@ private fun ChatPageContent(
                         navigateToChatPage(navController)
                     },
                     onClickMenu = {
-                        previewMode = !previewMode
+                        if (previewMode) previewMode = false
+                        else scope.launch { if (vm.loadHistory() != null) previewMode = true }
                     },
                     onUpdateTitle = {
                         vm.updateTitle(it)
@@ -403,7 +408,7 @@ private fun ChatPageContent(
                         } else {
                             vm.handleMessageSend(inputState.getContents())
                             scope.launch {
-                                chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+                                chatListState.requestScrollToItem(conversation.messageNodes.size + 5)
                             }
                         }
                         inputState.clearInput()
@@ -417,7 +422,7 @@ private fun ChatPageContent(
                         } else {
                             vm.handleMessageSend(content = inputState.getContents(), answer = false)
                             scope.launch {
-                                chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+                                chatListState.requestScrollToItem(conversation.messageNodes.size + 5)
                             }
                         }
                         inputState.clearInput()
@@ -457,6 +462,7 @@ private fun ChatPageContent(
                 innerPadding = innerPadding,
                 conversation = conversation,
                 state = chatListState,
+                loadHistory = vm::loadHistory,
                 loading = loadingJob != null,
                 processingStatus = processingStatus,
                 previewMode = previewMode,
@@ -487,17 +493,7 @@ private fun ChatPageContent(
                     }
                 },
                 onUpdateMessage = { newNode ->
-                    vm.updateConversation(
-                        conversation.copy(
-                            messageNodes = conversation.messageNodes.map { node ->
-                                if (node.id == newNode.id) {
-                                    newNode
-                                } else {
-                                    node
-                                }
-                            }
-                        ))
-                    vm.saveConversationAsync()
+                    vm.updateConversation { current -> current.selectMessage(newNode.id, newNode.currentMessage.id) }
                 },
                 onClickSuggestion = { suggestion ->
                     inputState.editingMessage = null
@@ -525,8 +521,7 @@ private fun ChatPageContent(
                     vm.toggleMessageFavorite(node)
                 },
                 onConversationSystemPromptChange = { newPrompt ->
-                    vm.updateConversation(conversation.copy(customSystemPrompt = newPrompt))
-                    vm.saveConversationAsync()
+                    vm.updateConversation { it.copy(customSystemPrompt = newPrompt) }
                 },
             )
         }
@@ -790,8 +785,7 @@ private fun ChatFilesPickerSheet(
                 )
             },
             onUpdateConversation = {
-                vm.updateConversation(it)
-                vm.saveConversationAsync()
+                vm.updateConversation { current -> current.copy(modeInjectionIds = it.modeInjectionIds) }
             },
             onUpdateWorkspaceCwd = vm::updateWorkspaceCwd,
             workspaceBinding = workspaceBinding,

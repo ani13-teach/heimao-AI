@@ -92,6 +92,7 @@ private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-
 fun ChatLogPage(vm: ChatLogVM = koinViewModel()) {
     val categories by vm.categories.collectAsStateWithLifecycle()
     val entries by vm.entries.collectAsStateWithLifecycle()
+    val tools by vm.tools.collectAsStateWithLifecycle()
     var logView by remember { mutableIntStateOf(0) }
     val visibleEntries = remember(entries, logView) {
         if (logView == 1) entries.filter { it is ChatLogEntry.ReasoningRequest || it is ChatLogEntry.ReasoningResult } else entries
@@ -160,16 +161,19 @@ fun ChatLogPage(vm: ChatLogVM = koinViewModel()) {
             }
             item {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                    listOf("请求明细", "思考诊断", "缓存汇总").forEachIndexed { index, label ->
+                    val tabs = listOf("明细", "思考", "缓存", "工具")
+                    tabs.forEachIndexed { index, label ->
                         SegmentedButton(
                             selected = logView == index,
                             onClick = { logView = index },
-                            shape = SegmentedButtonDefaults.itemShape(index, 3),
+                            shape = SegmentedButtonDefaults.itemShape(index, tabs.size),
                         ) { Text(label) }
                     }
                 }
             }
-            if (logView == 2) {
+            if (logView == 3) {
+                toolStatisticsList(tools, ChatLogCategory.ERROR in categories)
+            } else if (logView == 2) {
                 if (summaries.isEmpty()) {
                     item { Text("暂无缓存用量记录", modifier = Modifier.padding(16.dp)) }
                 }
@@ -394,6 +398,7 @@ private fun ToolFailureBody(entry: ChatLogEntry.ToolFailure) {
     if (entry.errorMessage.isNotBlank()) {
         DetailRow(stringResource(R.string.chat_log_reason), entry.errorMessage)
     }
+    entry.input?.mcpTiming?.let { McpTimingRows(it) }
     if (entry.upstreamCode != null) {
         DetailRow(stringResource(R.string.chat_log_upstream_code), entry.upstreamCode)
     }

@@ -21,7 +21,8 @@ internal class CodemodeRunner(
     private val createVm: suspend (Long) -> CodemodeVm,
     private val invoke: suspend (Tool, JsonElement, String) -> List<UIMessagePart>,
     private val checkpoint: suspend (CodemodeExecution) -> Unit,
-    private val onFailure: suspend (String, JsonElement, String, Exception) -> Unit = { _, _, _, _ -> },
+    private val observeTool: suspend (String, JsonElement, String, suspend () -> JsonElement) -> JsonElement =
+        { _, _, _, execute -> execute() },
     private val onFinished: suspend (CodemodeResult) -> Unit = { checkpoint(it.execution) },
     private val onProgress: suspend () -> Unit = {},
 ) {
@@ -94,7 +95,8 @@ internal class CodemodeRunner(
                             suspend fun execute(request: Request) {
                                 var images = emptyList<UIMessagePart.Image>()
                                 val result = try {
-                                    Result.success(if (request.global) helper(request.name, request.args, available) else {
+                                    Result.success(if (request.global) helper(request.name, request.args, available) else
+                                        observeTool(request.name, request.args, "$parentId:${request.id}") {
                                         val definition = available.find { it.name == request.name }
                                             ?: error("Tool ${request.name} is unavailable")
                                         val arguments = normalizeWorkspaceToolArguments(definition.name, request.args)
@@ -113,7 +115,6 @@ internal class CodemodeRunner(
                                     Result.failure(error)
                                 } catch (error: Exception) {
                                     if (error is ToolCheckpointException) throw error
-                                    onFailure(request.name, request.args, "$parentId:${request.id}", error)
                                     Result.failure(error)
                                 }
                                 val saved = CompletableDeferred<Unit>()

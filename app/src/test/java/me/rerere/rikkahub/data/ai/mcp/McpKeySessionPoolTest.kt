@@ -34,7 +34,8 @@ class McpKeySessionPoolTest {
         var connects = 0
         override suspend fun connect(): List<Tool> { connects++; connectionBehavior(this); return listOf(tool) }
         override suspend fun listTools(): List<Tool> = listOf(tool)
-        override suspend fun callTool(name: String, args: JsonObject): CallToolResult {
+        override suspend fun callTool(name: String, args: JsonObject, timeoutMillis: Long): CallToolResult {
+            assertEquals(timeout, timeoutMillis)
             assertFalse(closed)
             calls.add(resolved.serverUrl)
             return behavior(this)
@@ -45,7 +46,7 @@ class McpKeySessionPoolTest {
     private fun pool() = McpKeySessionPool(rotation, { if (active) config else null },
         { effective -> FakeClient(effective).also { clients.add(it) } }, { _, tools ->
             config = config.copy(commonOptions = config.commonOptions.copy(tools = mergeMcpTools(config.commonOptions.tools, tools)))
-        }, { _, _ -> }, { now }, timeout)
+        }, { _, _ -> }, { now }, { timeout })
 
     @Test fun `twenty calls rotate correctly cache stays bounded and failover reuses connection`() = runBlocking {
         val pool = pool()
@@ -227,10 +228,28 @@ class McpKeySessionPoolTest {
         assertTrue(clients.single().closed)
     }
 
+    @Test fun `updated timeout is used by the next call on an existing session`() = runBlocking {
+        config = config.copy(commonOptions = config.commonOptions.copy(
+            keyPool = config.commonOptions.keyPool!!.copy(mode = McpKeyRotationMode.FAILOVER),
+        ))
+        val pool = pool()
+        assertEquals(success, pool.callTool(config.id, "tavily_search", emptyArgs))
+        timeout = 50
+        behavior = { CompletableDeferred<Unit>().await(); success }
+        try {
+            pool.callTool(config.id, "tavily_search", emptyArgs)
+            fail("expected updated timeout")
+        } catch (e: McpClientUnavailableException) {
+            assertTrue(e.message!!.contains("0.05 秒"))
+        }
+        assertEquals(1, clients.size)
+        assertTrue(clients.single().closed)
+    }
+
     @Test fun `timeout stops the call and returned errors redact key secrets`() = runBlocking {
         timeout = 50
         behavior = { CompletableDeferred<Unit>().await(); success }
-        try { pool().callTool(config.id, "tavily_search", emptyArgs); fail("expected timeout") } catch (e: McpClientUnavailableException) { assertTrue(e.message!!.contains("30 秒")) }
+        try { pool().callTool(config.id, "tavily_search", emptyArgs); fail("expected timeout") } catch (e: McpClientUnavailableException) { assertTrue(e.message!!.contains("0.05 秒")) }
         assertTrue(clients.single().closed)
         behavior = { throw IllegalStateException("failed ${keys[1].secret}") }
         try { pool().callTool(config.id, "tavily_search", emptyArgs); fail("expected failure") } catch (e: McpClientUnavailableException) { assertFalse(e.message!!.contains(keys[1].secret)) }

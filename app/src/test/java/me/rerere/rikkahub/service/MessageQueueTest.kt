@@ -11,6 +11,20 @@ class MessageQueueTest {
     private fun text(value: String) = listOf(UIMessagePart.Text(value))
 
     @Test
+    fun `pending approval discovered after loading history preserves queue order and pause`() {
+        val queue = MessageQueue()
+        queue.enqueue(text("first"), answer = false)
+        val first = queue.takeNext()!!
+        queue.enqueue(text("second"))
+        queue.pause()
+        queue.returnToFront(first)
+        assertNull(queue.takeNext())
+        queue.resume()
+        assertEquals(first, queue.takeNext())
+        assertEquals(text("second"), queue.takeNext()!!.parts)
+    }
+
+    @Test
     fun `dispatches in submission order and preserves send without answer`() {
         val queue = MessageQueue()
         queue.enqueue(text("first"))

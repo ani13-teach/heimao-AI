@@ -70,17 +70,35 @@ class AggregateGenerationTest {
         assertEquals(b, attemptsFor(history).first())
     }
 
-    @Test fun `restarted order includes the preferred model again and stops after one full pass`() = runBlocking {
+    @Test fun `all failures try each candidate once regardless of the preferred model`() = runBlocking {
+        for ((preferred, expected) in listOf(
+            a to listOf(a, b, c), b to listOf(b, a, c), c to listOf(c, a, b),
+        )) {
+            val history = listOf(UIMessage.user("hello"), completedReply(preferred), UIMessage.user("next"))
+            val attempts = mutableListOf<Model>()
+            val error = runCatching {
+                runWithAggregateModels(attemptsFor(history), outputStarted = { false }, label = { it.modelId }) {
+                    attempts += it
+                    throw IOException("offline")
+                }
+            }.exceptionOrNull()
+            assertTrue(error is IOException)
+            assertEquals(expected, attempts)
+            assertEquals(1, error!!.message!!.lineSequence().count { it.startsWith("${preferred.modelId}：") })
+        }
+    }
+
+    @Test fun `failed preferred and first configured models advance directly to the third model`() = runBlocking {
         val history = listOf(UIMessage.user("hello"), completedReply(b), UIMessage.user("next"))
         val attempts = mutableListOf<Model>()
-        val error = runCatching {
-            runWithAggregateModels(attemptsFor(history), outputStarted = { false }, label = { it.modelId }) {
-                attempts += it
-                throw IOException("offline")
-            }
-        }.exceptionOrNull()
-        assertTrue(error is IOException)
-        assertEquals(listOf(b, a, b, c), attempts)
+        val result = runWithAggregateModels(attemptsFor(history), outputStarted = { false }, label = { it.modelId }) {
+            attempts += it
+            if (it != c) throw IOException("offline")
+            it
+        }
+        assertEquals(listOf(b, a, c), attempts)
+        assertEquals(c, result)
+        assertEquals(c, attemptsFor(history + completedReply(result) + UIMessage.user("continue")).first())
     }
 
     @Test fun `preferred first model is not retried before moving to the second`() {

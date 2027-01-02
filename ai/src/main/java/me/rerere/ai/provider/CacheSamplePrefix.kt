@@ -44,7 +44,7 @@ internal class CacheSampleFingerprints {
         }
         val messages = content[timeline] as? JsonArray ?: return null
         if (messages.isEmpty() || messages.size > 2048) return null
-        val configuration = JsonObject(content.filterKeys { it !in setOf(timeline, "stream", "stream_options", "metadata") })
+        val configuration = content.prefixConfiguration(api, timeline)
         val affinity = request.headers.toMultimap().mapKeys { it.key.lowercase() }.toSortedMap().toString() +
             request.url.encodedQuery.orEmpty() + listOf(body["prompt_cache_key"], body["promptCacheKey"])
         return CacheSamplePrefix(
@@ -54,5 +54,24 @@ internal class CacheSampleFingerprints {
             messages = messages.map { digest(it.canonical().toString()) },
             cachingEnabled = api != PromptCacheApi.CLAUDE || body.claudeCachePolicies().isNotEmpty(),
         )
+    }
+
+    private fun JsonObject.prefixConfiguration(api: PromptCacheApi, timeline: String): JsonObject {
+        val config = toMutableMap()
+        config.keys.removeAll(setOf(timeline, "stream", "stream_options", "metadata"))
+        when (api) {
+            PromptCacheApi.CHAT_COMPLETIONS -> {
+                config.remove("max_tokens")
+                config.remove("max_completion_tokens")
+            }
+            PromptCacheApi.RESPONSES -> config.remove("max_output_tokens")
+            PromptCacheApi.CLAUDE -> config.remove("max_tokens")
+            PromptCacheApi.GEMINI -> (config["generationConfig"] as? JsonObject)?.let { generation ->
+                val remaining = generation - "maxOutputTokens"
+                if (remaining.isEmpty()) config.remove("generationConfig")
+                else config["generationConfig"] = JsonObject(remaining)
+            }
+        }
+        return JsonObject(config)
     }
 }

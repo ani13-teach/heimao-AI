@@ -265,6 +265,14 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
             }
 
             item {
+                McpRequestTimeoutSetting(
+                    seconds = settings.mcpRequestTimeoutSeconds,
+                    onSave = vm::updateMcpRequestTimeout,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+            }
+
+            item {
                 AggregateModelTimeoutSetting(
                     seconds = settings.aggregateModelTimeoutSeconds,
                     onSave = vm::updateAggregateModelTimeout,

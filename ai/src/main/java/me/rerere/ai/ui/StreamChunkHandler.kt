@@ -82,7 +82,8 @@ class StreamChunkHandler(
         val target = if (started) targetMessages.last() else targetMessages.last().copy(usage = null)
         started = true
         val updatedMessage = append(target, chunk)
-        return targetMessages.dropLast(1) + updatedMessage
+        if (updatedMessage === targetMessages.last()) return targetMessages
+        return targetMessages.toMutableList().apply { set(lastIndex, updatedMessage) }
     }
 
     private fun append(message: UIMessage, chunk: StreamChunk): UIMessage = with(message) {

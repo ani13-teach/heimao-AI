@@ -145,6 +145,7 @@ class GenerationMessageSnapshotTest {
         val response = UIMessage.assistant("answer")
         commitGenerationMessages(state, accepted, compressed(request.input) + response)
         assertEquals(4, state.value.messageNodes.size)
+        assertEquals("translation", state.value.currentMessages.first().translation)
         assertEquals(response, state.value.currentMessages.last())
     }
 }

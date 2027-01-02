@@ -36,9 +36,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.InputSchema
 import me.rerere.rikkahub.AppScope
+import me.rerere.rikkahub.data.log.McpPhase
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.mcpRequestTimeoutMillis
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.Uuid
 
 private const val TAG = "McpSessionRegistry"
@@ -69,7 +71,7 @@ private sealed interface ConnectResult {
     data object Failed : ConnectResult
 }
 
-internal class McpClientUnavailableException(message: String) : IllegalStateException(message)
+internal class McpClientUnavailableException(message: String, val timedOut: Boolean = false) : IllegalStateException(message)
 
 internal class McpStatusStore {
     private val _status = MutableStateFlow<Map<Uuid, McpStatus>>(emptyMap())
@@ -137,6 +139,12 @@ internal class McpSessionRegistry(
     }
 
     suspend fun callTool(serverId: Uuid, toolName: String, args: JsonObject): CallToolResult {
+        val timeoutMillis = settingsStore.settingsFlow.value.mcpRequestTimeoutMillis
+        return withMcpRequestTimeout(timeoutMillis) { invoke(serverId, toolName, args, timeoutMillis) }
+    }
+
+    private suspend fun invoke(serverId: Uuid, toolName: String, args: JsonObject, timeoutMillis: Long): CallToolResult {
+        mcpTrace()?.enter(McpPhase.CONNECT)
         val session = sessions[serverId]
             ?: throw McpClientUnavailableException("No MCP session for server $serverId")
         val freshConfig = oauthCoordinator.ensureFreshToken(session.config)
@@ -149,12 +157,13 @@ internal class McpSessionRegistry(
             ?: throw McpClientUnavailableException("MCP client $serverId is not connected")
         val config = session.connectedConfig ?: session.config
         Log.i(TAG, "Calling tool $toolName on $serverId (${config.commonOptions.name})")
+        mcpTrace()?.enter(McpPhase.RESPONSE)
         return try {
             sdkClient.callTool(
                 request = CallToolRequest(
                     params = CallToolRequestParams(name = toolName, arguments = args),
                 ),
-                options = RequestOptions(timeout = 120.seconds),
+                options = RequestOptions(timeout = timeoutMillis.milliseconds),
             )
         } catch (e: CancellationException) {
             throw e
@@ -205,7 +214,9 @@ internal class McpSessionRegistry(
         cancelPendingReconnect: Boolean,
         forceReconnect: Boolean,
     ): ConnectResult = withContext(Dispatchers.IO) {
+        mcpTrace()?.enter(McpPhase.QUEUE)
         session.lifecycleMutex.withLock {
+            mcpTrace()?.enter(McpPhase.CONNECT)
             if (sessions[requestedConfig.id] !== session) return@withLock ConnectResult.Stale
             if (!hasSameConnectionParameters(session.config, requestedConfig)) {
                 return@withLock ConnectResult.Stale
@@ -237,7 +248,7 @@ internal class McpSessionRegistry(
             installTransportCallbacks(config, sdkClient, transport)
 
             try {
-                sdkClient.connect(transport)
+                sdkClient.connect(transport.timedStart())
                 val syncedConfig = syncTools(session, sdkClient, config)
                 if (sessions[config.id] !== session ||
                     !hasSameConnectionParameters(config, syncedConfig)
@@ -264,6 +275,7 @@ internal class McpSessionRegistry(
                     ConnectResult.NeedsAuthorization
                 } else {
                     statusStore.update(config.id, McpStatus.Error.from(e))
+                    if (mcpTrace() != null) throw e
                     ConnectResult.Failed
                 }
             }

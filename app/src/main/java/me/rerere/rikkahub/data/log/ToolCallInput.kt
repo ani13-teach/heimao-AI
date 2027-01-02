@@ -20,10 +20,14 @@ data class ToolCallInput(
     val serverId: String? = null,
     val stage: ToolFailureStage = ToolFailureStage.EXECUTION,
     val modelToolName: String? = null,
+    val mcpTiming: McpTiming? = null,
 )
 
 /** Each invocation owns its context, including parallel calls and downstream MCP normalization. */
-internal class ToolCallInputContext(var input: ToolCallInput) : AbstractCoroutineContextElement(Key) {
+internal class ToolCallInputContext(var input: ToolCallInput, val managed: Boolean = false) : AbstractCoroutineContextElement(Key) {
+    private val started = System.nanoTime()
+    val elapsedMs: Long get() = (System.nanoTime() - started) / 1_000_000
+    var returnedFailure: Throwable? = null
     companion object Key : CoroutineContext.Key<ToolCallInputContext>
 }
 

@@ -109,6 +109,7 @@ internal fun MutablePreferences.writeSettings(settings: Settings) {
     this[SettingsStore.AUTO_RETRY_MAX_DURATION_MINUTES] = settings.autoRetryMaxDurationMinutes
     this[SettingsStore.AUTO_RETRY_MAX_ATTEMPTS] = settings.autoRetryMaxAttempts
     this[SettingsStore.AGGREGATE_MODEL_TIMEOUT_SECONDS] = settings.aggregateModelTimeoutSeconds.coerceAtLeast(1)
+    this[SettingsStore.MCP_REQUEST_TIMEOUT_SECONDS] = settings.mcpRequestTimeoutSeconds.coerceAtLeast(1)
 
     this[SettingsStore.FAVORITE_MODELS] = JsonInstant.encodeToString(settings.favoriteModels)
     this[SettingsStore.SELECT_MODEL] = settings.chatModelId.toString()
@@ -203,6 +204,7 @@ class SettingsStore(
         val CHAT_FAILOVER_ENABLED = booleanPreferencesKey("chat_failover_enabled")
         val AGGREGATE_MODELS = stringPreferencesKey("aggregate_models")
         val AGGREGATE_MODEL_TIMEOUT_SECONDS = intPreferencesKey("aggregate_model_timeout_seconds")
+        val MCP_REQUEST_TIMEOUT_SECONDS = intPreferencesKey("mcp_request_timeout_seconds")
         val CHAT_FALLBACK_MODELS = stringPreferencesKey("chat_fallback_models")
         val FAST_MODEL = stringPreferencesKey("fast_model")
         val FAST_FALLBACK_MODELS = stringPreferencesKey("fast_fallback_models")
@@ -362,6 +364,8 @@ class SettingsStore(
                     ?: Settings.DEFAULT_AUTO_RETRY_MAX_ATTEMPTS,
                 aggregateModelTimeoutSeconds = preferences[AGGREGATE_MODEL_TIMEOUT_SECONDS]?.coerceAtLeast(1)
                     ?: DEFAULT_AGGREGATE_MODEL_TIMEOUT_SECONDS,
+                mcpRequestTimeoutSeconds = preferences[MCP_REQUEST_TIMEOUT_SECONDS]?.coerceAtLeast(1)
+                    ?: DEFAULT_MCP_REQUEST_TIMEOUT_SECONDS,
             )
         }
         .map {
@@ -638,6 +642,7 @@ data class Settings(
     val chatModelId: Uuid = Uuid.random(),
     val aggregateModels: List<AggregateModel> = emptyList(),
     val aggregateModelTimeoutSeconds: Int = DEFAULT_AGGREGATE_MODEL_TIMEOUT_SECONDS,
+    val mcpRequestTimeoutSeconds: Int = DEFAULT_MCP_REQUEST_TIMEOUT_SECONDS,
     val chatFailoverEnabled: Boolean = false,
     val chatFallbackModelIds: Map<Uuid, List<Uuid>> = emptyMap(),
     val fastModelId: Uuid = Uuid.random(),

@@ -57,6 +57,11 @@ class MessageQueue {
     }
 
     @Synchronized
+    internal fun returnToFront(message: QueuedMessage) {
+        mutableState.value = state.value.copy(messages = listOf(message) + state.value.messages)
+    }
+
+    @Synchronized
     fun remove(id: Uuid): QueuedMessage? {
         val removed = state.value.messages.find { it.id == id } ?: return null
         mutableState.value =

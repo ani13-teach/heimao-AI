@@ -81,7 +81,7 @@ class McpKeySseIntegrationTest {
             keyPool = McpKeyPoolConfig(keys = listOf(McpApiKey(secret = "first"), McpApiKey(secret = "second")))),
             url = "http://127.0.0.1:${server.address.port}/sse")
         var active = true
-        val pool = McpKeySessionPool(McpKeyRotation(), { if (active) config else null }, factory::create, { _, _ -> }, { _, _ -> }, timeoutMillis = 5000)
+        val pool = McpKeySessionPool(McpKeyRotation(), { if (active) config else null }, factory::create, { _, _ -> }, { _, _ -> }, requestTimeoutMillis = { 5000 })
         try {
             repeat(3) { assertFalse(pool.callTool(config.id, "tavily_search", JsonObject(emptyMap())).isError == true) }
             assertEquals(listOf("first", "second", "first"), calls)

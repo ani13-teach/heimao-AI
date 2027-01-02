@@ -86,6 +86,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.R
@@ -112,6 +113,7 @@ private const val ScrollBottomKey = "ScrollBottomKey"
 
 @Composable
 fun ChatList(
+    loadHistory: suspend (Boolean) -> Conversation?,
     innerPadding: PaddingValues,
     conversation: Conversation,
     state: LazyListState,
@@ -156,6 +158,7 @@ fun ChatList(
             )
         } else {
             ChatListNormal(
+                loadHistory = loadHistory,
                 innerPadding = innerPadding,
                 conversation = conversation,
                 state = state,
@@ -187,6 +190,7 @@ fun ChatList(
 
 @Composable
 private fun ChatListNormal(
+    loadHistory: suspend (Boolean) -> Conversation?,
     innerPadding: PaddingValues,
     conversation: Conversation,
     state: LazyListState,
@@ -291,6 +295,14 @@ private fun ChatListNormal(
             }
         }
 
+        if (conversation.historyStart > 0) {
+            LaunchedEffect(state, conversation.historyStart) {
+                snapshotFlow { state.firstVisibleItemIndex < 12 && state.isScrollInProgress }.collect { nearTop ->
+                    if (nearTop) loadHistory(false)
+                }
+            }
+        }
+
         // 判断最近是否滚动
         LaunchedEffect(state.isScrollInProgress) {
             if (state.isScrollInProgress) {
@@ -352,10 +364,14 @@ private fun ChatListNormal(
                                 onDelete(node.currentMessage)
                             },
                             onShare = {
-                                selecting = true  // 使用 CoroutineScope 延迟状态更新
-                                selectedItems.clear()
-                                selectedItems.addAll(conversation.messageNodes.map { it.id }
-                                    .subList(0, conversation.messageNodes.indexOf(node) + 1))
+                                scope.launch {
+                                    val full = loadHistory(true) ?: return@launch
+                                    val end = full.messageNodes.indexOfFirst { it.id == node.id }
+                                    if (end < 0) return@launch
+                                    selectedItems.clear()
+                                    selectedItems.addAll(full.messageNodes.subList(0, end + 1).map { it.id })
+                                    selecting = true
+                                }
                             },
                             onUpdate = {
                                 onUpdateMessage(it)
@@ -507,7 +523,7 @@ private fun ChatListNormal(
                     selectedItems.clear()
                 },
                 conversation = conversation,
-                selectedMessages = conversation.messageNodes.filter { it.id in selectedItems }
+                selectedMessages = if (!showExportSheet) emptyList() else conversation.messageNodes.filter { it.id in selectedItems }
                     .map { it.currentMessage }
             )
 
@@ -516,6 +532,13 @@ private fun ChatListNormal(
             // 消息快速跳转
             MessageJumper(
                 show = isRecentScroll && !state.isScrollInProgress && settings.displaySetting.showMessageJumper && !captureProgress,
+                onJumpToStart = {
+                    scope.launch {
+                        if (loadHistory(true) == null) return@launch
+                        snapshotFlow { conversationUpdated.historyStart }.first { it == 0 }
+                        state.requestScrollToItem(0)
+                    }
+                },
                 onLeft = settings.displaySetting.messageJumperOnLeft,
                 scope = scope,
                 state = state
@@ -752,6 +775,7 @@ private fun ChatSuggestionsRow(
 
 @Composable
 private fun BoxScope.MessageJumper(
+    onJumpToStart: () -> Unit,
     show: Boolean,
     onLeft: Boolean,
     scope: CoroutineScope,
@@ -772,11 +796,7 @@ private fun BoxScope.MessageJumper(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
-                onClick = {
-                    scope.launch {
-                        state.scrollToItem(0)
-                    }
-                },
+                onClick = onJumpToStart,
                 shape = CircleShape,
                 tonalElevation = 4.dp,
                 color = MaterialTheme.colorScheme.surfaceColorAtElevation(

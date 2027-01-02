@@ -13,6 +13,12 @@ interface ManagedFileDAO {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(file: ManagedFileEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMissing(files: List<ManagedFileEntity>): List<Long>
+
+    @Query("SELECT relative_path FROM managed_files WHERE folder = :folder")
+    suspend fun folderPaths(folder: String): List<String>
+
     @Update
     suspend fun update(file: ManagedFileEntity)
 

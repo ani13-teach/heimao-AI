@@ -154,6 +154,9 @@ interface ConversationDAO {
     @Query("SELECT id, assistant_id as assistantId, title, is_pinned as isPinned, create_at as createAt, update_at as updateAt, folder_id as folderId, conversation_number as conversationNumber FROM conversationentity WHERE is_pinned = 1 ORDER BY update_at DESC")
     fun getPinnedConversations(): Flow<List<LightConversationEntity>>
 
+    @Query("UPDATE conversationentity SET is_pinned = NOT is_pinned WHERE id = :id")
+    suspend fun togglePin(id: String)
+
     @Query("UPDATE conversationentity SET is_pinned = :isPinned WHERE id = :id")
     suspend fun updatePinStatus(id: String, isPinned: Boolean)
 

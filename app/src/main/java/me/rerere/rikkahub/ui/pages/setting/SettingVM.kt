@@ -178,6 +178,13 @@ class SettingVM(
         }
     }
 
+    fun updateMcpRequestTimeout(seconds: Int) {
+        require(seconds > 0)
+        viewModelScope.launch {
+            settingsStore.transformLatest { current -> current.copy(mcpRequestTimeoutSeconds = seconds) }
+        }
+    }
+
     fun updateImageModel(modelId: Uuid) {
         viewModelScope.launch {
             settingsStore.transformLatest { it.copy(imageGenerationModelId = modelId) }

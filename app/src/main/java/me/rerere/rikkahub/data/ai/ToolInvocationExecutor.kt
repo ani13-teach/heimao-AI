@@ -20,6 +20,8 @@ import me.rerere.ai.ui.codemodeExecution
 import me.rerere.ai.ui.interruptCodemode
 import me.rerere.ai.ui.withCodemodeExecution
 import me.rerere.rikkahub.data.ai.tools.WorkspaceAptToolCall
+import me.rerere.rikkahub.data.log.ToolCallInputContext
+import me.rerere.rikkahub.data.log.ToolFailureStage
 import me.rerere.rikkahub.data.ai.tools.normalizeWorkspaceToolArguments
 
 internal suspend fun invokeToolRaw(
@@ -27,7 +29,13 @@ internal suspend fun invokeToolRaw(
     arguments: JsonElement,
     callId: String,
 ): List<UIMessagePart> = withContext(WorkspaceAptToolCall(callId)) {
-    tool.execute(normalizeWorkspaceToolArguments(tool.name, arguments))
+    val normalized = normalizeWorkspaceToolArguments(tool.name, arguments)
+    currentCoroutineContext()[ToolCallInputContext]?.let { context ->
+        if (context.input.stage == ToolFailureStage.VALIDATION) {
+            context.input = context.input.copy(executedInput = normalized.toString(), stage = ToolFailureStage.EXECUTION)
+        }
+    }
+    tool.execute(normalized)
 }
 
 /** Persistence and publication failures abort generation, rather than become tool output. */

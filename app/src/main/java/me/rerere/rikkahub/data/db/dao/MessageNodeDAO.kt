@@ -16,12 +16,16 @@ interface MessageNodeDAO {
     @Query("SELECT EXISTS(SELECT 1 FROM message_node WHERE instr(messages, :encodedFileUrl) > 0)")
     suspend fun hasFileReference(encodedFileUrl: String): Boolean
 
+    @Query("SELECT COUNT(*) FROM message_node WHERE conversation_id = :id")
+    suspend fun countNodes(id: String): Int
+
     @Query("SELECT * FROM message_node WHERE conversation_id = :conversationId ORDER BY node_index ASC")
     suspend fun getNodesOfConversation(conversationId: String): List<MessageNodeEntity>
 
     @Query(
-        "SELECT * FROM message_node WHERE conversation_id = :conversationId " +
-            "ORDER BY node_index ASC LIMIT :limit OFFSET :offset"
+        "SELECT * FROM message_node WHERE id IN (" +
+            "SELECT id FROM message_node WHERE conversation_id = :conversationId " +
+            "ORDER BY node_index, rowid LIMIT :limit OFFSET :offset) ORDER BY node_index, rowid"
     )
     suspend fun getNodesOfConversationPaged(
         conversationId: String,
@@ -62,6 +66,21 @@ interface MessageNodeDAO {
     @Update
     suspend fun update(node: MessageNodeEntity)
 
+    @Query("SELECT id, node_index AS position, select_index AS selected FROM message_node WHERE conversation_id = :id")
+    suspend fun layout(id: String): List<NodeLayout>
+
+    @Query("UPDATE message_node SET node_index = :position, select_index = :selected WHERE id = :id AND conversation_id = :owner")
+    suspend fun setLayout(owner: String, id: String, position: Int, selected: Int)
+
+    @Query("DELETE FROM message_node WHERE conversation_id = :owner AND id IN (:ids)")
+    suspend fun deleteNodes(owner: String, ids: List<String>)
+
+    @Query("SELECT * FROM message_node WHERE conversation_id = :owner AND id IN (:ids)")
+    suspend fun loadNodes(owner: String, ids: List<String>): List<MessageNodeEntity>
+
+    @Insert
+    suspend fun insertNew(nodes: List<MessageNodeEntity>)
+
     @Query("DELETE FROM message_node WHERE conversation_id = :conversationId")
     suspend fun deleteByConversation(conversationId: String)
 
@@ -75,6 +94,8 @@ interface MessageNodeDAO {
     @RawQuery
     suspend fun getMessageCountPerDayRaw(query: SupportSQLiteQuery): List<MessageDayCount>
 }
+
+data class NodeLayout(val id: String, val position: Int, val selected: Int)
 
 data class MessageTokenStats(
     val totalMessages: Int = 0,

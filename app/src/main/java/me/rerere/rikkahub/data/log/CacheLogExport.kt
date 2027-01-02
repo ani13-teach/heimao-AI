@@ -27,6 +27,9 @@ data class CacheDiagnosticExport(
     val stepSummaries: List<CacheLogSummary>,
     val entries: List<ChatLogEntry>,
     val health: RuntimeLogHealth = RuntimeLogHealth(),
+    val cacheRequestCount: Int = requestCount,
+    val toolStatistics: List<ToolStatistics> = emptyList(),
+    val toolCallCount: Int = toolStatistics.sumOf { it.calls },
 )
 
 object CacheLogExport {
@@ -50,7 +53,10 @@ object CacheLogExport {
         else -> value
     }
 
-    fun encode(entries: List<ChatLogEntry>, versionName: String, versionCode: Int, now: Long = System.currentTimeMillis()): String {
+    fun encode(
+        entries: List<ChatLogEntry>, versionName: String, versionCode: Int,
+        now: Long = System.currentTimeMillis(), toolStatistics: List<ToolStatistics> = emptyList(),
+    ): String {
         val selected = entries.sortedBy { it.timestamp }
         val requests = selected.filterIsInstance<ChatLogEntry.CacheRequest>().map { it.request }
         val ids = requests.map { it.requestId }.toSet()
@@ -61,6 +67,7 @@ object CacheLogExport {
             firstRecordAt = selected.firstOrNull()?.timestamp,
             lastRecordAt = selected.lastOrNull()?.timestamp,
             requestCount = requests.size,
+            toolStatistics = toolStatistics,
             assessments = requests.groupingBy { it.assessment }.eachCount(),
             missingPreviousRequestIds = requests.flatMap { listOfNotNull(
                 it.comparison.previousRequestId, it.successfulCacheReference?.comparison?.previousRequestId,

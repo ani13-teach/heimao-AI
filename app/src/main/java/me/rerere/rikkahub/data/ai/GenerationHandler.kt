@@ -49,7 +49,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.rikkahub.data.ai.codemode.AndroidCodemodeVm
 import me.rerere.rikkahub.data.ai.codemode.CODEMODE_NAME
-import me.rerere.rikkahub.data.ai.codemode.CodemodeNestedCall
+import me.rerere.rikkahub.data.ai.codemode.observeNestedTool
 import me.rerere.rikkahub.data.ai.codemode.CodemodeRunner
 import me.rerere.rikkahub.data.ai.codemode.createCodemodeTool
 import me.rerere.rikkahub.data.ai.codemode.modelVisibleTools
@@ -127,7 +127,15 @@ sealed interface GenerationChunk {
 /** 输出转换只作用于当前回复，不能重写已经参与摘要校验的历史前缀。 */
 internal suspend fun List<UIMessage>.transformLatestResponse(
     transform: suspend (List<UIMessage>) -> List<UIMessage>,
-): List<UIMessage> = if (isEmpty()) this else dropLast(1) + transform(listOf(last()))
+): List<UIMessage> {
+    if (isEmpty()) return this
+    val tail = transform(listOf(last()))
+    if (tail.singleOrNull() === last()) return this
+    return buildList(lastIndex + tail.size) {
+        addAll(this@transformLatestResponse.subList(0, this@transformLatestResponse.lastIndex))
+        addAll(tail)
+    }
+}
 
 /** 请求内合成的 USER 注入不能改变真实当前轮的边界。 */
 internal fun List<UIMessage>.latestRealUserIndex(): Int =
@@ -680,7 +688,7 @@ class GenerationHandler(
 
                     else -> {
                         // Auto or Approved - execute the tool
-                        val inputContext = ToolCallInputContext(inputTrace(tool, ToolFailureStage.PARSING))
+                        val inputContext = ToolCallInputContext(inputTrace(tool, ToolFailureStage.PARSING), managed = true)
                         runCatching {
                             val toolDef = toolsInternal.find { toolDef -> toolDef.name == tool.toolName }
                                 ?: error("Tool ${tool.toolName} not found")
@@ -695,14 +703,10 @@ class GenerationHandler(
                             val result = if (toolDef.name == CODEMODE_NAME) {
                                 CodemodeRunner(
                                     createVm = { timeout -> AndroidCodemodeVm.create(context, timeout) },
-                                    invoke = { nested, arguments, nestedId ->
-                                        val nestedInput = inputTrace(
-                                            UIMessagePart.Tool(nestedId, nested.name, arguments.toString()),
-                                            ToolFailureStage.EXECUTION,
-                                        ).copy(executedInput = arguments.toString())
-                                        withContext(ToolCallInputContext(nestedInput) + CodemodeNestedCall()) {
-                                            invokeToolRaw(nested, arguments, nestedId)
-                                        }
+                                    invoke = ::invokeToolRaw,
+                                    observeTool = { name, args, id, execute ->
+                                        val call = UIMessagePart.Tool(id, name, args.toString())
+                                        chatLogStore.observeNestedTool(inputTrace(call, ToolFailureStage.VALIDATION), execute)
                                     },
                                     checkpoint = { execution ->
                                         currentTool = currentTool.withCodemodeExecution(execution)
@@ -714,13 +718,6 @@ class GenerationHandler(
                                         checkpointTool(publish = false)
                                     },
                                     onProgress = { publishMessages(messages) },
-                                    onFailure = { name, arguments, nestedId, error ->
-                                        chatLogStore.recordToolFailure(
-                                            toolName = name, error = error,
-                                            input = inputTrace(UIMessagePart.Tool(nestedId, name, arguments.toString()),
-                                                ToolFailureStage.EXECUTION).copy(executedInput = arguments.toString()),
-                                        )
-                                    },
                                 ).run(args.jsonObject.getValue("code").jsonPrimitive.content, toolsInternal, tool.toolCallId).output
                             } else if (isChatImageTool(toolDef.name)) {
                                 invokeWithChatImageCheckpoints(
@@ -743,6 +740,8 @@ class GenerationHandler(
                                     conversationId = workspaceConversationId,
                                 )
                             )
+                        }.onSuccess {
+                            if (tool.toolName != CODEMODE_NAME) chatLogStore.finishTool(tool.toolName, inputContext)
                         }.onFailure { error ->
                             if (error is CancellationException) {
                                 if (isChatImageTool(tool.toolName)) {
@@ -762,6 +761,7 @@ class GenerationHandler(
                                 val target = runCatching {
                                     parseMemoryToolCallTarget(json.parseToJsonElement(inputContext.input.executedInput ?: tool.input))
                                 }.getOrNull()
+                                chatLogStore.recordToolStats(tool.toolName, inputContext, failed = true)
                                 chatLogStore.recordMemoryFailure(
                                     toolName = tool.toolName,
                                     action = target?.action,
@@ -770,7 +770,7 @@ class GenerationHandler(
                                     input = inputContext.input,
                                 )
                             } else {
-                                chatLogStore.recordToolFailure(toolName = tool.toolName, error = error, input = inputContext.input)
+                                chatLogStore.finishTool(tool.toolName, inputContext, error)
                             }
                             if (isChatImageTool(tool.toolName) && currentTool.chatImageTask != null) {
                                 currentTool = currentTool.finishChatImageTask("failed", error.message ?: "生图失败")

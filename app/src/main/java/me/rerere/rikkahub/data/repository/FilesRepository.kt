@@ -12,6 +12,10 @@ class FilesRepository(
         return file.copy(id = id)
     }
 
+    suspend fun folderPaths(folder: String): List<String> = dao.folderPaths(folder)
+
+    suspend fun insertMissing(files: List<ManagedFileEntity>): Int = dao.insertMissing(files).count { it != -1L }
+
     suspend fun update(file: ManagedFileEntity) {
         dao.update(file)
     }

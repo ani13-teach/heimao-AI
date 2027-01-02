@@ -13,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -171,35 +173,27 @@ class FilesManager(
         return newUris
     }
 
-    @OptIn(ExperimentalEncodingApi::class)
-    suspend fun convertBase64ImagePartToLocalFile(message: UIMessage): UIMessage =
-        withContext(Dispatchers.IO) {
-            message.copy(
-                parts = message.parts.map { part ->
-                    when (part) {
-                        is UIMessagePart.Image -> {
-                            if (part.url.startsWith("data:image")) {
-                                val sourceByteArray = Base64.decode(part.url.substringAfter("base64,").toByteArray())
-                                val bitmap = BitmapFactory.decodeByteArray(sourceByteArray, 0, sourceByteArray.size)
-                                val byteArray = FileUtils.compressBitmapToPng(bitmap)
-                                val urls = createChatFilesByByteArrays(listOf(byteArray))
-                                Log.i(
-                                    TAG,
-                                    "convertBase64ImagePartToLocalFile: convert base64 img to ${urls.joinToString(", ")}"
-                                )
-                                part.copy(
-                                    url = urls.first().toString(),
-                                )
-                            } else {
-                                part
-                            }
-                        }
+    private val imageConversions = Semaphore(1)
 
-                        else -> part
+    suspend fun convertBase64ImagePartToLocalFile(message: UIMessage): UIMessage {
+        if (message.parts.none { it is UIMessagePart.Image && it.url.startsWith("data:image") }) return message
+        return withContext(Dispatchers.IO) {
+            message.copy(parts = message.parts.map { part ->
+                if (part !is UIMessagePart.Image || !part.url.startsWith("data:image")) part
+                else imageConversions.withPermit {
+                    val file = createTargetFile(FileFolders.UPLOAD, "image.png", "image/png")
+                    try {
+                        writeImagePng(part.url, file)
+                        trackManagedFile(FileFolders.UPLOAD, file, "image.png", "image/png")
+                        part.copy(url = file.toUri().toString())
+                    } catch (error: Throwable) {
+                        file.delete()
+                        throw error
                     }
                 }
-            )
+            })
         }
+    }
 
     fun deleteChatFiles(uris: List<Uri>) {
         val relativePaths = mutableSetOf<String>()
@@ -266,13 +260,8 @@ class FilesManager(
 
     @OptIn(ExperimentalEncodingApi::class)
     fun createImageFileFromBase64(base64Data: String, filePath: String): File {
-        val data = if (base64Data.startsWith("data:image")) {
-            base64Data.substringAfter("base64,")
-        } else {
-            base64Data
-        }
-
-        val byteArray = Base64.decode(data.toByteArray())
+        val header = if (base64Data.startsWith("data:image")) base64Data.indexOf("base64,") else -1
+        val byteArray = Base64.decode(base64Data, if (header < 0) 0 else header + 7)
         val file = File(filePath)
         file.parentFile?.mkdirs()
         file.writeBytes(byteArray)
@@ -287,14 +276,19 @@ class FilesManager(
             ?: emptyList()
     }
 
-    @OptIn(ExperimentalEncodingApi::class)
     suspend fun saveMessageImage(activityContext: Context, image: String) = withContext(Dispatchers.IO) {
         val activity = requireNotNull(activityContext.getActivity()) { "Activity not found" }
         when {
             image.startsWith("data:image") -> {
-                val byteArray = Base64.decode(image.substringAfter("base64,").toByteArray())
-                val bitmap = BitmapFactory.decodeByteArray(byteArray, 0, byteArray.size)
-                activityContext.exportImage(activity, bitmap)
+                imageConversions.withPermit {
+                    val file = File.createTempFile("image-", ".png", context.cacheDir)
+                    try {
+                        writeImagePng(image, file)
+                        activityContext.exportImageFile(activity, file)
+                    } finally {
+                        file.delete()
+                    }
+                }
             }
 
             image.startsWith("file:") -> {
@@ -337,40 +331,32 @@ class FilesManager(
             emptyList()
         }
 
-        // 磁盘 -> 数据库：补录尚未登记的文件
+        val missingOnDisk = repository.folderPaths(folder).toHashSet()
+        val pending = ArrayList<ManagedFileEntity>(128)
         var inserted = 0
-        val diskRelativePaths = HashSet<String>()
-        diskFiles.forEach { file ->
-            val relativePath = "${folder}/${file.name}"
-            diskRelativePaths.add(relativePath)
-            val existing = repository.getByPath(relativePath)
-            if (existing == null) {
-                val now = System.currentTimeMillis()
-                val displayName = file.name
-                val mimeType = guessMimeType(file, displayName)
-                repository.insert(
-                    ManagedFileEntity(
-                        folder = folder,
-                        relativePath = relativePath,
-                        displayName = displayName,
-                        mimeType = mimeType,
-                        sizeBytes = file.length(),
-                        createdAt = file.lastModified().takeIf { it > 0 } ?: now,
-                        updatedAt = now,
-                    )
-                )
-                inserted += 1
+        for (file in diskFiles) {
+            val relativePath = "$folder/${file.name}"
+            if (missingOnDisk.remove(relativePath)) continue
+            val now = System.currentTimeMillis()
+            pending += ManagedFileEntity(
+                folder = folder,
+                relativePath = relativePath,
+                displayName = file.name,
+                mimeType = guessMimeType(file, file.name),
+                sizeBytes = file.length(),
+                createdAt = file.lastModified().takeIf { it > 0 } ?: now,
+                updatedAt = now,
+            )
+            if (pending.size == 128) {
+                inserted += repository.insertMissing(pending)
+                pending.clear()
             }
         }
-
-        // 数据库 -> 磁盘：清理文件已不存在的孤儿记录
+        if (pending.isNotEmpty()) inserted += repository.insertMissing(pending)
         var removed = 0
-        repository.listByFolder(folder).first().forEach { entity ->
-            if (entity.relativePath !in diskRelativePaths && !getFile(entity).isFile) {
-                removed += repository.deleteByPath(entity.relativePath)
-            }
+        for (path in missingOnDisk) {
+            if (!File(context.filesDir, path).isFile) removed += repository.deleteByPath(path)
         }
-
         SyncResult(inserted = inserted, removed = removed)
     }
 

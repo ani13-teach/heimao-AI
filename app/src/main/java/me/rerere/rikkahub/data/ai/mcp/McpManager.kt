@@ -10,6 +10,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import io.ktor.client.plugins.HttpResponseValidator
+import io.ktor.client.statement.bodyAsText
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.sse.SSE
 import io.ktor.serialization.kotlinx.json.json
@@ -31,10 +33,13 @@ import me.rerere.rikkahub.data.ai.codemode.CodemodeNestedCall
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.datastore.mcpRequestTimeoutMillis
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
 import me.rerere.rikkahub.data.log.ChatLogStore
+import me.rerere.rikkahub.data.log.McpIssue
+import me.rerere.rikkahub.data.log.McpPhase
 import me.rerere.rikkahub.data.log.ToolCallInput
 import me.rerere.rikkahub.data.log.ToolCallInputContext
 import me.rerere.rikkahub.data.log.ToolFailureStage
@@ -68,7 +73,7 @@ class McpManager(
 
     private val httpClient = HttpClient(OkHttp) {
         engine {
-            preconfigured = okHttpClient
+            preconfigured = okHttpClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build()
         }
         install(ContentNegotiation) {
             json(Json {
@@ -77,8 +82,16 @@ class McpManager(
             })
         }
         install(SSE)
+        HttpResponseValidator {
+            validateResponse { response ->
+                if (response.status.value == 429) {
+                    throw McpKeyHttpException(429, response.headers["Retry-After"], response.bodyAsText())
+                }
+            }
+        }
     }
 
+    private val guard = McpServiceGuard()
     private val statusStore = McpStatusStore()
     private val oauthCoordinator = McpOAuthCoordinator(
         settingsStore = settingsStore,
@@ -99,7 +112,12 @@ class McpManager(
     private val keyRotation = McpKeyRotation(keyRuntimeStore.load(), keyRuntimeStore::save)
     val keyStates: StateFlow<Map<Uuid, McpKeyServerRuntime>> get() = keyRotation.state
     private val pooledHttpClient = HttpClient(OkHttp) {
-        engine { preconfigured = okHttpClient.newBuilder().retryOnConnectionFailure(false).build() }
+        engine {
+            preconfigured = okHttpClient.newBuilder()
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .retryOnConnectionFailure(false)
+                .build()
+        }
         install(ContentNegotiation) { json(Json { isLenient = true }) }
         install(SSE)
     }
@@ -110,6 +128,7 @@ class McpManager(
             it.id == id && it.commonOptions.enable && it.commonOptions.name.isNotBlank() && it.commonOptions.keyPool != null
         } },
         createClient = keyClientFactory::create,
+        requestTimeoutMillis = { settingsStore.settingsFlow.value.mcpRequestTimeoutMillis },
         syncTools = ::syncKeyTools,
         updateStatus = statusStore::update,
     )
@@ -124,6 +143,7 @@ class McpManager(
                     val legacy = configs.filter { it.commonOptions.keyPool == null }
                     val pooled = configs.filter { it.commonOptions.keyPool != null && it.commonOptions.enable && it.commonOptions.name.isNotBlank() }
                     (previous.keys - pooled.map { it.id }.toSet()).forEach { statusStore.remove(it) }
+                    guard.reconcile(configs)
                     sessionRegistry.reconcile(legacy)
                     keyRotation.reconcile(configs.filter { it.keyPoolValidationError() == null })
                     keyPool.reconcile()
@@ -168,38 +188,45 @@ class McpManager(
 
     suspend fun callTool(serverId: Uuid, toolName: String, args: JsonObject): List<UIMessagePart> {
         val normalizedArgs = normalizeMcpToolArgs(toolName, args)
-        val inputContext = currentCoroutineContext()[ToolCallInputContext]
-        val input = (inputContext?.input ?: ToolCallInput(rawInput = args.toString())).copy(
-            executedInput = normalizedArgs.toString(), serverId = serverId.toString(),
-        )
-        inputContext?.input = input
-        val config = settingsStore.settingsFlow.value.mcpServers.find { it.id == serverId }
-        val result = try {
-            if (config?.commonOptions?.keyPool != null) keyPool.callTool(serverId, toolName, normalizedArgs)
-            else sessionRegistry.callTool(serverId, toolName, normalizedArgs)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: McpClientUnavailableException) {
-            // 这里把异常吞成了文本返回，工具执行层看不到，所以单独记一笔。
-            chatLogStore.recordToolFailure(
-                toolName = toolName, error = e, input = input.copy(stage = ToolFailureStage.MCP_CONNECTION),
+        val context = currentCoroutineContext()[ToolCallInputContext]
+            ?: ToolCallInputContext(ToolCallInput(rawInput = args.toString()))
+        context.input = context.input.copy(executedInput = normalizedArgs.toString(), serverId = serverId.toString())
+        val trace = McpCallTrace()
+        val nested = currentCoroutineContext()[CodemodeNestedCall] != null
+        try {
+            trace.enter(McpPhase.CONNECT)
+            val config = settingsStore.settingsFlow.value.mcpServers.find { it.id == serverId }
+                ?: throw McpClientUnavailableException("No MCP session for server $serverId")
+            trace.enter(McpPhase.QUEUE)
+            val result = withContext(trace) {
+                guard.execute(config, toolName, trace) {
+                    if (config.commonOptions.keyPool != null) keyPool.callTool(serverId, toolName, normalizedArgs)
+                    else sessionRegistry.callTool(serverId, toolName, normalizedArgs)
+                }
+            }
+            trace.enter(McpPhase.RESULT)
+            if (nested) {
+                codemodeMcpResult(result, toolName, context.input, chatLogStore.errorLogsEnabled, config)?.let { return it }
+            }
+            if (isMcpToolError(result, toolName)) context.returnedFailure = IllegalStateException("MCP 工具返回错误")
+            return renderContent(result)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            context.returnedFailure = error
+            if (nested || error !is McpClientUnavailableException) throw error
+            return listOf(UIMessagePart.Text("Failed to execute MCP tool: ${error.message}"))
+        } finally {
+            if (context.returnedFailure != null && trace.issue == null) trace.issue = McpIssue.OTHER
+            context.input = context.input.copy(
+                stage = if (trace.phase == McpPhase.RESULT) ToolFailureStage.MCP_RESULT else ToolFailureStage.MCP_CONNECTION,
+                mcpTiming = trace.snapshot(),
             )
-            if (currentCoroutineContext()[CodemodeNestedCall] != null) throw e
-            return listOf(UIMessagePart.Text("Failed to execute MCP tool: ${e.message ?: e.javaClass.name}"))
-        } catch (e: Exception) {
-            if (inputContext == null) chatLogStore.recordToolFailure(toolName, e, input)
-            throw e
+            if (!context.managed) context.returnedFailure?.let { chatLogStore.recordToolFailure(toolName, it, context.input) }
         }
-        if (result.isError == true) {
-            chatLogStore.recordToolFailure(
-                toolName = toolName,
-                error = IllegalStateException("MCP 工具返回错误（isError=true）"),
-                input = input.copy(stage = ToolFailureStage.MCP_RESULT),
-            )
-        }
-        if (currentCoroutineContext()[CodemodeNestedCall] != null) {
-            codemodeMcpResult(result, toolName, input, chatLogStore.errorLogsEnabled, config)?.let { return it }
-        }
+    }
+
+    private suspend fun renderContent(result: io.modelcontextprotocol.kotlin.sdk.types.CallToolResult): List<UIMessagePart> {
         return result.content.map { content ->
             when (content) {
                 is TextContent -> UIMessagePart.Text(content.text)

@@ -32,13 +32,16 @@ class ChatLogStore(
         const val MAX_ENTRIES = 500
     }
 
+    private val toolStats by lazy { ToolStatsFile(java.io.File(ChatLogFile.file(context).parentFile, "tool_stats.jsonl")) }
     private val promptCacheTracker = PromptCacheTracker()
     private val wireTracker = CacheWireTracker()
     private val writeQueueLock = Any()
     private var pendingWrite: Job? = null
+    private var statsFlushScheduled = false
 
     private suspend fun flushWrites() {
         synchronized(writeQueueLock) { pendingWrite }?.join()
+        toolStats.flush()
     }
 
     fun requestDiagnostics(model: Model, provider: ProviderSetting, sessionKey: String? = null): CacheRequestDiagnostics? {
@@ -89,7 +92,8 @@ class ChatLogStore(
 
     suspend fun exportCacheDiagnostics(versionName: String, versionCode: Int): String = withContext(Dispatchers.IO) {
         flushWrites()
-        CacheLogExport.encode(ChatLogFile.read(context), versionName, versionCode)
+        val now = System.currentTimeMillis()
+        CacheLogExport.encode(ChatLogFile.read(context), versionName, versionCode, now, toolStats.summary(now))
     }
 
     val cacheDiagnosticsEnabled: Boolean
@@ -136,6 +140,39 @@ class ChatLogStore(
         )
     }
 
+    internal fun finishTool(name: String, context: ToolCallInputContext, error: Throwable? = context.returnedFailure) {
+        if (!errorLogsEnabled) return
+        recordToolStats(name, context, failed = error != null)
+        if (error != null) recordToolFailure(name, error, context.input)
+    }
+
+    internal fun recordToolStats(name: String, context: ToolCallInputContext, failed: Boolean) {
+        if (!errorLogsEnabled || context.input.stage == ToolFailureStage.PARSING || context.input.stage == ToolFailureStage.VALIDATION) return
+        val stage = context.input.stage.takeIf { failed }
+        val ms = context.elapsedMs
+        val timing = context.input.mcpTiming
+        val now = System.currentTimeMillis()
+        val safeName = sanitizeLogText(name)
+        enqueue {
+            toolStats.add(safeName, ms, stage, timing, now)
+            synchronized(writeQueueLock) {
+                if (!statsFlushScheduled) {
+                    statsFlushScheduled = true
+                    appScope.launch(Dispatchers.IO) {
+                        kotlinx.coroutines.delay(1_000)
+                        synchronized(writeQueueLock) { statsFlushScheduled = false }
+                        toolStats.flush()
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun toolStatistics(): List<ToolStatistics> = withContext(Dispatchers.IO) {
+        flushWrites()
+        toolStats.summary(System.currentTimeMillis())
+    }
+
     /** 记一次工具调用失败。成功不记。 */
     fun recordToolFailure(toolName: String, error: Throwable, input: ToolCallInput? = null) {
         val entry = toolFailureEntry(settingsStore.settingsFlow.value.chatLogCategories, toolName, error, input)
@@ -177,23 +214,29 @@ class ChatLogStore(
             .filter { now - it.timestamp < RETENTION_MILLIS }
             .sortedBy { it.timestamp }
         ChatLogFile.writeAll(context, kept)
+        toolStats.prune(now)
     }
 
     suspend fun clear() = withContext(Dispatchers.IO) {
         flushWrites()
         ChatLogFile.delete(context)
+        toolStats.clear()
         promptCacheTracker.clear()
         wireTracker.clear()
     }
 
     private fun record(entry: ChatLogEntry) {
         if (!settingsStore.settingsFlow.value.chatLogCategories.allows(entry)) return
+        enqueue { ChatLogFile.append(context, entry) }
+    }
+
+    private fun enqueue(write: () -> Unit) {
         // 落盘放 IO 线程，且不等结果：写日志不能拖慢生成，也不能让写失败冒到调用方。
         synchronized(writeQueueLock) {
             val previous = pendingWrite
             pendingWrite = appScope.launch(Dispatchers.IO) {
                 previous?.join()
-                ChatLogFile.append(context, entry)
+                write()
             }
         }
     }

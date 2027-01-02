@@ -7,6 +7,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
 import java.time.Instant
 import java.util.UUID
 
@@ -36,12 +37,29 @@ class MessageFtsManager(private val database: AppDatabase) {
     suspend fun indexConversation(conversation: Conversation) = database.withTransaction {
         val conversationId = conversation.id.toString()
         db.execSQL("DELETE FROM message_fts WHERE conversation_id = ?", arrayOf(conversationId))
+        insertNodes(conversation, conversation.messageNodes)
+    }
+
+    internal fun replaceNodes(conversation: Conversation, removed: Collection<String>, changed: List<MessageNode>) {
+        val owner = conversation.id.toString()
+        removed.chunked(400).forEach { ids ->
+            val marks = ids.joinToString(",") { "?" }
+            db.execSQL(
+                "DELETE FROM message_fts WHERE conversation_id = ? AND node_id IN ($marks)",
+                (listOf(owner) + ids).toTypedArray(),
+            )
+        }
+        if (changed.isNotEmpty()) insertNodes(conversation, changed)
+    }
+
+    private fun insertNodes(conversation: Conversation, nodes: List<MessageNode>) {
+        val conversationId = conversation.id.toString()
         val insert = db.compileStatement(
             "INSERT INTO message_fts(text, node_id, message_id, conversation_id, title, update_at) " +
                 "VALUES (?, ?, ?, ?, ?, ?)"
         )
         try {
-            conversation.messageNodes.forEach { node ->
+            nodes.forEach { node ->
                 node.messages.forEach { message ->
                     val text = message.extractFtsText()
                     if (text.isNotBlank()) {
@@ -170,7 +188,7 @@ internal fun buildMessageSearchStatement(
                message_fts.message_id AS message_id,
                message_fts.conversation_id AS conversation_id,
                conversationentity.conversation_number AS conversation_number,
-               message_fts.title AS title,
+               conversationentity.title AS title,
                conversationentity.update_at AS update_at,
                simple_snippet(message_fts, 0, ?, ?, '...', 30) AS snippet,
                rank AS search_rank

@@ -27,7 +27,7 @@ internal fun codemodeMcpResult(
 } catch (error: CancellationException) {
     throw error
 } catch (error: Exception) {
-    val failure = if (error is IllegalStateException && tavilyToolError(result, toolName) != null) {
+    val failure = if (error is IllegalStateException && (result.isError == true || tavilyToolError(result, toolName) != null)) {
         IllegalStateException(sanitizeMcpResultText(error.message.orEmpty(), input, config?.diagnosticSecrets().orEmpty()).take(8192))
     } else error
     if (!errorLogsEnabled || result.isError == true) throw failure

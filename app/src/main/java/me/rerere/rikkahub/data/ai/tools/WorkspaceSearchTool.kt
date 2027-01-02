@@ -56,8 +56,18 @@ internal fun createWorkspaceSearchTool(
                 limit = params.nativeInt("limit", 50, 1..100), contextLines = params.nativeInt("contextLines", 2, 0..5),
                 maxFileBytes = params.nativeInt("maxFileBytes", 8 * 1024 * 1024, 1..SEARCH_MAX_FILE_BYTES),
             )
-            val result = search(path.relative, options)
+            val result = try {
+                search(path.relative, options)
+            } catch (error: com.google.re2j.PatternSyntaxException) {
+                throw IllegalArgumentException(searchRegexHint(error), error)
+            }
             listOf(UIMessagePart.Text(result.toString(), metadata = buildJsonObject { put("workspace_id", workspaceId) }))
         }
     },
 )
+
+internal fun searchRegexHint(error: com.google.re2j.PatternSyntaxException): String = buildString {
+    append("RE2 正则表达式无效：").append(error.message)
+    if (error.pattern == "**") append("。匹配 Markdown 加粗标记时，请将 ** 写成 \\*\\*")
+    append("。仅搜索普通文本可设置 regex=false；需要分组或多选时请保留 regex=true 并修正表达式。")
+}

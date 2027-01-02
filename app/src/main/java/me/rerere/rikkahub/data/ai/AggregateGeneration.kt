@@ -57,12 +57,12 @@ internal fun aggregateCandidates(
     return AggregateCandidates(models, skipped)
 }
 
-/** Prefer the latest completed reply on the selected branch, then restart the configured order on failure. */
 internal fun aggregateAttemptModels(aggregateId: Uuid, candidates: List<Model>, messages: List<UIMessage>): List<Model> {
     val previous = messages.lastOrNull { it.role == MessageRole.ASSISTANT }
         ?.takeIf { it.aggregateModelId == aggregateId && it.finishedAt != null }
     val preferred = candidates.firstOrNull { it.id == previous?.modelId }
-    return if (preferred == null || preferred.id == candidates.firstOrNull()?.id) candidates else listOf(preferred) + candidates
+    return if (preferred == null || preferred.id == candidates.firstOrNull()?.id) candidates
+    else listOf(preferred) + candidates.filterNot { it.id == preferred.id }
 }
 
 /** Continue pending/executed tool steps with the model that issued them. */

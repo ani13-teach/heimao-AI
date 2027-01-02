@@ -430,6 +430,33 @@ class ChatService(
         return getOrCreateSession(conversationId).state
     }
 
+    internal suspend fun loadHistory(conversationId: Uuid, all: Boolean = true): Conversation {
+        val session = sessions[conversationId] ?: error("Conversation not open")
+        val snapshot = session.state.value
+        if (snapshot.historyStart == 0) return snapshot
+        conversationMoveLocks.computeIfAbsent(conversationId) { Mutex() }.withLock {
+            requireConversationAvailable(conversationId)
+            check(sessions[conversationId] === session)
+            val current = session.state.value
+            if (current.historyStart == 0 || (!all && current.historyStart != snapshot.historyStart)) return current
+            val page = conversationRepo.loadHistoryBefore(current, all)
+            session.state.update { latest ->
+                check(latest.historyStart == current.historyStart && latest.assistantId == current.assistantId)
+                latest.copy(
+                    messageNodes = page.filter { it.messages.isNotEmpty() } + latest.messageNodes,
+                    historyStart = latest.historyStart - page.size,
+                )
+            }
+        }
+        return session.state.value
+    }
+
+    internal suspend fun editConversation(conversationId: Uuid, transform: (Conversation) -> Conversation) {
+        val session = sessions[conversationId] ?: error("Conversation not open")
+        session.awaitInitialized()
+        mutateConversation(conversationId, session.state.value.assistantId, transform)
+    }
+
     fun getGenerationJobStateFlow(conversationId: Uuid): Flow<Job?> {
         val session = sessions[conversationId] ?: return flowOf(null)
         return session.generationJob
@@ -457,16 +484,16 @@ class ChatService(
 
     // ---- 初始化对话 ----
 
-    suspend fun initializeConversation(conversationId: Uuid) {
+    suspend fun initializeConversation(conversationId: Uuid, windowed: Boolean = false) {
         val session = getOrCreateSession(conversationId)
         session.initialize {
-            val initialPersisted = conversationRepo.getConversationById(conversationId)
-            val initialOwner = initialPersisted?.assistantId
+            val initialOwner = conversationRepo.ownerOf(conversationId)
                 ?: settingsStore.settingsFlowRaw.first().getCurrentAssistant().id
             workspaceAccessGate.withAssistantMutation(initialOwner.toString()) {
                 conversationMoveLocks.computeIfAbsent(conversationId) { Mutex() }.withLock {
                     requireConversationAvailable(conversationId)
-                    val persistedConversation = conversationRepo.getConversationById(conversationId)
+                    val persistedConversation = if (windowed) conversationRepo.openHistory(conversationId)
+                    else conversationRepo.getConversationById(conversationId)
                     check(persistedConversation == null || persistedConversation.assistantId == initialOwner) {
                         "Conversation owner changed while waiting to initialize"
                     }
@@ -484,6 +511,7 @@ class ChatService(
                 }
             }
         }
+        if (!windowed) loadHistory(conversationId)
         val conversation = session.state.value
         if (!conversation.newConversation) {
             settingsStore.updateAssistant(conversation.assistantId)
@@ -605,17 +633,19 @@ class ChatService(
         val session = sessions[conversationId] ?: return
         synchronized(session) {
             if (session.getJob() != null || session.isGenerationPaused) return
+            if (session.messageQueue.state.value.messages.isEmpty()) return
             // 还有工具等用户审批，说明这一轮没真正结束
-            if (session.state.value.currentMessages.any { message ->
-                    message.parts.any { it is UIMessagePart.Tool && it.isPending }
-                }
-            ) {
+            if (session.state.value.hasPendingApproval()) {
                 return
             }
             val next = session.messageQueue.takeNext() ?: return
             session.submittingMessage = next
             sendQueuedMessage(session, next)
         }
+    }
+
+    private fun Conversation.hasPendingApproval() = messageNodes.any { node ->
+        node.currentMessage.parts.any { it is UIMessagePart.Tool && it.isPending }
     }
 
     private fun sendQueuedMessage(session: ConversationSession, queued: QueuedMessage) {
@@ -632,6 +662,10 @@ class ChatService(
                 // ChatVM starts initialization asynchronously. Do not inspect or persist the
                 // temporary session state until the new-vs-existing decision is complete.
                 session.awaitInitialized()
+                if (loadHistory(conversationId).hasPendingApproval()) {
+                    session.messageQueue.returnToFront(queued)
+                    return@launchGenerationJob
+                }
                 finishInterruptedPendingTools(conversationId)
 
                 val currentConversation = session.state.value
@@ -718,7 +752,7 @@ class ChatService(
             try {
                 previousJob?.join()
                 session.awaitInitialized()
-                val conversation = session.state.value
+                val conversation = loadHistory(conversationId)
 
                 if (message.role == MessageRole.USER) {
                     handleMessageComplete(conversationId, messageRange = conversation.regenerationRange(message.id))
@@ -774,6 +808,7 @@ class ChatService(
         answer: String?,
     ) {
         if (conversationId in deletedConversations || sessions[conversationId] !== session) return
+        loadHistory(conversationId)
         if (approved && reason == IMAGE_RETRY_ACTION && answer == null) {
             retryChatImageLocked(session, conversationId, toolCallId)
             return
@@ -1123,7 +1158,7 @@ class ChatService(
     }
 
     suspend fun clearSummaryContext(conversationId: Uuid) {
-        val conversation = getConversationFlow(conversationId).value
+        val conversation = loadHistory(conversationId)
         saveConversation(
             conversationId,
             conversation.copy(
@@ -1508,6 +1543,7 @@ class ChatService(
     ) {
         val conversation = getConversationFlow(conversationId).value
         val updated = conversation.copy(messageNodes = conversation.messageNodes.map { node ->
+            if (node.messages.none { msg -> msg.parts.any { it is UIMessagePart.Tool } }) return@map node
             node.copy(messages = node.messages.map { message ->
                 message.copy(parts = message.parts.map { part ->
                     if (part is UIMessagePart.Tool) {
@@ -1706,10 +1742,10 @@ class ChatService(
         }
 
     suspend fun updateConversationWorkspaceCwd(conversationId: Uuid, workspaceCwd: String?) {
-        val conversation = conversationRepo.getConversationById(conversationId)
+        val owner = conversationRepo.ownerOf(conversationId)
             ?: error("Conversation not found")
         val settings = settingsStore.readPersistedSettingsFailFast()
-        val assistant = settings.getAssistantById(conversation.assistantId)
+        val assistant = settings.getAssistantById(owner)
             ?: error("Conversation assistant not found")
         val workspaceId = assistant.workspaceId?.toString()
             ?: error("Assistant is not bound to a workspace")
@@ -1745,14 +1781,14 @@ class ChatService(
                 cancelGenerationBeforeDelete(
                     pauseGeneration = { session?.pauseGeneration() },
                     delete = {
-                        val initial = conversationRepo.getConversationById(conversation.id) ?: conversation
-                        workspaceAccessGate.withAssistantMutation(initial.assistantId.toString()) {
+                        val owner = conversationRepo.ownerOf(conversation.id) ?: conversation.assistantId
+                        workspaceAccessGate.withAssistantMutation(owner.toString()) {
                             conversationMoveLocks.computeIfAbsent(conversation.id) { Mutex() }.withLock {
                                 val latest = conversationRepo.getConversationById(conversation.id)
-                                check(latest == null || latest.assistantId == initial.assistantId) {
+                                check(latest == null || latest.assistantId == owner) {
                                     "Conversation owner changed while waiting to delete"
                                 }
-                                conversationRepo.deleteConversation(latest ?: initial)
+                                conversationRepo.deleteConversation(latest ?: conversation)
                                 session?.messageQueue?.state?.value?.messages.orEmpty().forEach { queued ->
                                     session?.messageQueue?.remove(queued.id)
                                     cleanupQueuedAttachments(queued)
@@ -1801,22 +1837,19 @@ class ChatService(
     suspend fun moveConversationToAssistant(conversationId: Uuid, targetAssistantId: Uuid) {
         conversationMoveCoordinators.computeIfAbsent(conversationId) { Mutex() }.withLock {
             requireConversationAvailable(conversationId)
-            val initial = conversationRepo.getConversationById(conversationId)
-                ?: error("Conversation not found")
-            if (initial.assistantId == targetAssistantId) return@withLock
+            val owner = conversationRepo.ownerOf(conversationId) ?: error("Conversation not found")
+            if (owner == targetAssistantId) return@withLock
             val session = sessions[conversationId]
             val job = session?.pauseGeneration()
             try {
                 // Cancellation compensation may need the same gate and checkpoint lock.
                 job?.join()
                 workspaceAccessGate.withAssistantMutations(
-                    listOf(initial.assistantId.toString(), targetAssistantId.toString())
+                    listOf(owner.toString(), targetAssistantId.toString())
                 ) {
                     conversationMoveLocks.computeIfAbsent(conversationId) { Mutex() }.withLock {
                         requireConversationAvailable(conversationId)
-                        val current = conversationRepo.getConversationById(conversationId)
-                            ?: error("Conversation not found")
-                        check(current.assistantId == initial.assistantId) {
+                        check(conversationRepo.ownerOf(conversationId) == owner) {
                             "Conversation owner changed outside the move coordinator"
                         }
                         settingsStore.readPersistedSettingsFailFast()
@@ -1911,11 +1944,9 @@ class ChatService(
         val queuedFiles = (session?.messageQueue?.state?.value?.messages.orEmpty() +
                 listOfNotNull(session?.submittingMessage))
             .flatMap { it.parts }.localFileUrls().map { it.toUri() }
-        val newFiles = newConversation.files + queuedFiles
-        val oldFiles = oldConversation.files
-        val deletedFiles = oldFiles.filter { file ->
-            newFiles.none { it == file }
-        }
+        if (oldConversation.messageNodes === newConversation.messageNodes) return
+        val newFiles = newConversation.files.toHashSet().apply { addAll(queuedFiles) }
+        val deletedFiles = oldConversation.files.filterNot(newFiles::contains)
         if (deletedFiles.isNotEmpty()) {
             filesManager.deleteChatFiles(deletedFiles)
             Log.w(TAG, "checkFilesDelete: $deletedFiles")
@@ -1923,11 +1954,11 @@ class ChatService(
     }
 
     suspend fun saveConversation(conversationId: Uuid, conversation: Conversation) {
-        val initialOwner = conversationRepo.getConversationById(conversation.id)?.assistantId
+        val initialOwner = conversationRepo.ownerOf(conversation.id)
             ?: conversation.assistantId
         workspaceAccessGate.withAssistantMutation(initialOwner.toString()) {
             conversationMoveLocks.computeIfAbsent(conversationId) { Mutex() }.withLock {
-                val currentOwner = conversationRepo.getConversationById(conversation.id)?.assistantId
+                val currentOwner = conversationRepo.ownerOf(conversation.id)
                     ?: conversation.assistantId
                 check(currentOwner == initialOwner) {
                     "Conversation owner changed while waiting to save"
@@ -1942,6 +1973,7 @@ class ChatService(
         owner: Uuid,
         transform: (Conversation) -> Conversation,
     ) {
+        loadHistory(conversationId)
         workspaceAccessGate.withAssistantMutation(owner.toString()) {
             mutateConversationState(
                 mutex = conversationMoveLocks.computeIfAbsent(conversationId) { Mutex() },
@@ -1973,11 +2005,18 @@ class ChatService(
     private suspend fun saveConversationLocked(conversationId: Uuid, conversation: Conversation) {
         requireConversationAvailable(conversationId)
         val exists = conversationRepo.existsConversationById(conversation.id)
+        val state = getOrCreateSession(conversationId).state
         if (!exists && conversation.title.isBlank() && conversation.messageNodes.isEmpty()) {
-            return // 新会话且为空时不保存
+            state.update { current ->
+                if (!current.newConversation || current.messageNodes.isNotEmpty()) current
+                else current.copy(
+                    customSystemPrompt = conversation.customSystemPrompt,
+                    modeInjectionIds = conversation.modeInjectionIds,
+                )
+            }
+            return
         }
 
-        val state = getOrCreateSession(conversationId).state
         val before = state.value
         val updatedConversation = conversation.copy()
         val persistedConversation = conversationRepo.commitGenerationConversation(
@@ -2008,6 +2047,7 @@ class ChatService(
             try {
                 val settings = settingsStore.settingsFlow.first()
 
+                loadHistory(conversationId)
                 val messageText = message.parts.filterIsInstance<UIMessagePart.Text>()
                     .joinToString("\n\n") { it.text }
                     .trim()
@@ -2091,7 +2131,7 @@ class ChatService(
         conversationId: Uuid,
         messageId: Uuid
     ): Conversation {
-        val currentConversation = getConversationFlow(conversationId).value
+        val currentConversation = loadHistory(conversationId)
         val targetNodeIndex = currentConversation.messageNodes.indexOfFirst { node ->
             node.messages.any { it.id == messageId }
         }
@@ -2243,7 +2283,7 @@ class ChatService(
             // 用户主动停止：队列也停下来，避免刚停就又自动发下一条。
             session.messageQueue.pause()
         }
-        val source = session.state.value
+        val source = loadHistory(conversationId)
         session.stopGeneration(
             onStopped = {
                 finalizeConversationGeneration(conversationId, source.assistantId) { current ->

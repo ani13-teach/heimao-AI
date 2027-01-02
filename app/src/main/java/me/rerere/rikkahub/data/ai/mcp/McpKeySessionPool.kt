@@ -11,11 +11,13 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.rikkahub.data.datastore.DEFAULT_MCP_REQUEST_TIMEOUT_SECONDS
+import me.rerere.rikkahub.data.log.McpIssue
+import me.rerere.rikkahub.data.log.McpPhase
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.uuid.Uuid
 
@@ -23,7 +25,7 @@ internal interface McpKeyClient {
     val sdkClient: Client? get() = null
     suspend fun connect(): List<Tool>
     suspend fun listTools(): List<Tool>
-    suspend fun callTool(name: String, args: JsonObject): CallToolResult
+    suspend fun callTool(name: String, args: JsonObject, timeoutMillis: Long): CallToolResult
     suspend fun close()
 }
 
@@ -35,7 +37,7 @@ internal class McpKeySessionPool(
     private val syncTools: suspend (McpServerConfig, List<Tool>) -> Unit,
     private val updateStatus: (Uuid, McpStatus) -> Unit,
     private val now: () -> Long = System::currentTimeMillis,
-    private val timeoutMillis: Long = 30_000,
+    private val requestTimeoutMillis: () -> Long = { DEFAULT_MCP_REQUEST_TIMEOUT_SECONDS * 1_000L },
 ) {
     private class Entry(val serverId: Uuid, val keyId: Uuid, val fingerprint: String) {
         val mutex = Mutex()
@@ -94,10 +96,10 @@ internal class McpKeySessionPool(
     suspend fun callTool(serverId: Uuid, toolName: String, args: JsonObject): CallToolResult =
         requireNotNull(execute(serverId, toolName, args))
 
-    private data class Execution(val result: CallToolResult?)
-
     private suspend fun execute(serverId: Uuid, toolName: String?, args: JsonObject, refreshTools: Boolean = false): CallToolResult? {
-        val completed = withTimeoutOrNull(timeoutMillis) {
+        val trace = mcpTrace()
+        val timeoutMillis = requestTimeoutMillis()
+        return withMcpRequestTimeout(timeoutMillis) {
                 permits.withPermit {
                     val tried = mutableSetOf<Uuid>()
                     var lastMessage: String? = null
@@ -106,7 +108,14 @@ internal class McpKeySessionPool(
                         config.keyPoolValidationError()?.let { throw McpClientUnavailableException(it) }
                         val key = (if (refreshTools && tried.isEmpty()) config.commonOptions.keyPool?.keys?.firstOrNull { it.enabled } else null)
                             ?: rotation.select(config, tried, advance = toolName != null)
-                            ?: throw McpClientUnavailableException(lastMessage ?: unavailableMessage(config))
+                            ?: run {
+                                if (tried.isEmpty() && nextRecovery(config) != null) {
+                                    trace?.enter(McpPhase.COOLDOWN)
+                                    trace?.issue = McpIssue.BLOCKED
+                                }
+                                throw McpClientUnavailableException(lastMessage ?: unavailableMessage(config))
+                            }
+                        trace?.beginAttempt()
                         tried.add(key.id)
                         val retryTool = config.commonOptions.tools.find { it.name == toolName }?.retryOnKeyFailure == true
                         var submitted = false
@@ -117,6 +126,7 @@ internal class McpKeySessionPool(
                                 val client = entry.mutex.withLock {
                                     entry.client ?: createClient(config.forApiKey(key)).let { created ->
                                         try {
+                                            trace?.enter(McpPhase.CONNECT)
                                             val tools = created.connect()
                                             val latest = requireCurrent(config, key)
                                             if (!refreshTools) validateTools(latest, tools)
@@ -139,14 +149,16 @@ internal class McpKeySessionPool(
                                 } else if (entry.tools != null) {
                                     try { validateTools(latest, entry.tools!!) }
                                     catch (_: McpIncompatibleToolsException) {
+                                        trace?.enter(McpPhase.INITIALIZE)
                                         val freshTools = client.listTools()
                                         validateTools(latest, freshTools)
                                         entry.tools = freshTools
                                     }
                                 }
                                 if (toolName != null) {
+                                    trace?.enter(McpPhase.RESPONSE)
                                     submitted = true
-                                    result = client.callTool(toolName, args)
+                                    result = client.callTool(toolName, args, timeoutMillis)
                                     retryFailure = classifyMcpKeyFailure(requireNotNull(result), now(), toolName)
                                 }
                             }
@@ -163,10 +175,11 @@ internal class McpKeySessionPool(
                                 McpKeyFailure(McpApiKeyStatus.INCOMPATIBLE, "工具列表不一致，请使用同一服务的密钥")
                             } else classifyMcpKeyFailure(e, now())
                             if (retryFailure == null) {
-                                throw McpClientUnavailableException(config.redactKeyError(e.message ?: "MCP 请求失败"))
+                                throw McpClientUnavailableException(config.redactKeyError(e.message ?: "MCP 请求失败"), timedOut = e.isMcpTimeout())
                             }
                         }
                         val failure = requireNotNull(retryFailure)
+                        trace?.endAttempt(failure.issue())
                         recordIfCurrent(config, key, failure, countCall = toolName != null)
                         lastMessage = "${key.name.ifBlank { "密钥" }}：${failure.message}"
                         if (submitted && !retryTool) {
@@ -175,9 +188,8 @@ internal class McpKeySessionPool(
                         }
                     }
                     throw McpClientUnavailableException("已尝试 3 条密钥。${lastMessage.orEmpty()}")
-                }.let { Execution(it) }
-        } ?: throw McpClientUnavailableException("MCP 请求超过 30 秒，请稍后重试")
-        return completed.result
+                }
+        }
     }
 
     private suspend fun recordIfCurrent(config: McpServerConfig, key: McpApiKey, failure: McpKeyFailure? = null, countCall: Boolean) {
@@ -244,10 +256,12 @@ internal class McpKeySessionPool(
         entry.client = null
     }
 
+    private fun nextRecovery(config: McpServerConfig): Long? = config.commonOptions.keyPool?.keys.orEmpty()
+        .filter { it.enabled }.map { rotation.runtime(config, it) }
+        .filter { it.retryAt > now() && it.status in setOf(McpApiKeyStatus.COOLING, McpApiKeyStatus.QUOTA) }.minOfOrNull { it.retryAt }
+
     private fun unavailableMessage(config: McpServerConfig): String {
-        val keys = config.commonOptions.keyPool?.keys.orEmpty()
-        val retryAt = keys.filter { it.enabled }.map { rotation.runtime(config, it) }
-            .filter { it.retryAt > now() && it.status in setOf(McpApiKeyStatus.COOLING, McpApiKeyStatus.QUOTA) }.minOfOrNull { it.retryAt }
+        val retryAt = nextRecovery(config)
         val recovery = retryAt?.let { "，最近恢复时间：" + java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(it)) }.orEmpty()
         return "暂无可用密钥$recovery，请到密钥管理查看状态"
     }

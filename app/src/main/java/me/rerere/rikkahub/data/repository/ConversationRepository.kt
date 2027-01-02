@@ -21,7 +21,6 @@ import me.rerere.rikkahub.data.db.dao.FavoriteDAO
 import me.rerere.rikkahub.data.db.dao.MessageNodeContentVersion
 import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
-import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ContextBlock
@@ -35,6 +34,7 @@ internal fun mergeConversationForRegularUpdate(
     existing: ConversationEntity,
 ): Conversation = incoming.copy(
     assistantId = Uuid.parse(existing.assistantId),
+    isPinned = existing.isPinned,
     folderId = existing.folderId.ifEmpty { null }?.let(Uuid::parse),
     conversationNumber = existing.conversationNumber,
     workspaceCwd = existing.workspaceCwd.ifEmpty { null },
@@ -70,6 +70,7 @@ class ConversationRepository(
     private val messageFtsManager: MessageFtsManager,
 ) {
     companion object {
+        private const val HISTORY_PAGE = 64
         private const val PAGE_SIZE = 20
         private const val INITIAL_LOAD_SIZE = 40
         private const val SUMMARY_QUERY_BATCH_SIZE = 500
@@ -296,6 +297,8 @@ class ConversationRepository(
             }
         }
 
+    internal suspend fun ownerOf(id: Uuid): Uuid? = conversationDAO.getAssistantId(id.toString())?.let(Uuid::parse)
+
     suspend fun getConversationById(uuid: Uuid): Conversation? {
         val entity = conversationDAO.getConversationById(uuid.toString())
         return if (entity != null) {
@@ -303,6 +306,30 @@ class ConversationRepository(
             conversationEntityToConversation(entity, nodes)
         } else null
     }
+
+    internal suspend fun openHistory(id: Uuid): Conversation? = database.withTransaction {
+        val entity = conversationDAO.getConversationById(id.toString()) ?: return@withTransaction null
+        val count = messageNodeDAO.countNodes(entity.id)
+        val start = (count - HISTORY_PAGE).coerceAtLeast(0)
+        val tail = loadMessageNodes(entity.id, start, count)
+        check(tail.size == count - start) { "Incomplete history window" }
+        if (tail.any { it.messages.isEmpty() }) return@withTransaction getConversationById(id)
+        conversationEntityToConversation(entity, tail).copy(historyStart = start)
+    }
+
+    internal suspend fun loadHistoryBefore(current: Conversation, all: Boolean): List<MessageNode> =
+        database.withTransaction {
+            val id = current.id.toString()
+            check(ownerOf(current.id) == current.assistantId) { "Conversation owner changed" }
+            check(messageNodeDAO.countNodes(id) == current.historyStart + current.messageNodes.size) {
+                "Conversation history changed"
+            }
+            val start = if (all) 0 else (current.historyStart - HISTORY_PAGE).coerceAtLeast(0)
+            val page = loadMessageNodes(id, start, current.historyStart)
+            check(page.size == current.historyStart - start) { "Incomplete history page" }
+            // Empty legacy nodes are filtered by the session, so don't reuse a filtered count as a SQL offset.
+            if (start > 0 && page.any { it.messages.isEmpty() }) loadMessageNodes(id, 0, start) + page else page
+        }
 
     suspend fun getConversationSummariesOfAssistantByIds(
         assistantId: Uuid,
@@ -422,33 +449,29 @@ class ConversationRepository(
         return conversationDAO.countAll()
     }
 
+    private val nodeWriter = ConversationNodeWriter(database, messageNodeDAO, messageFtsManager)
+
     suspend fun insertConversation(conversation: Conversation): Conversation {
-        val persistedConversation = database.withTransaction {
+        val persistedConversation = nodeWriter.write {
             val numberedConversation = assignConversationNumber(conversation.copy(workspaceCwd = null))
             conversationDAO.insert(
                 conversationToConversationEntity(numberedConversation)
             )
-            saveMessageNodes(numberedConversation.id.toString(), numberedConversation.messageNodes)
             numberedConversation
         }
-        messageFtsManager.indexConversation(persistedConversation)
         return persistedConversation
     }
 
     suspend fun updateConversation(conversation: Conversation): Conversation {
-        val persistedConversation = database.withTransaction {
+        val persistedConversation = nodeWriter.write {
             val existing = conversationDAO.getConversationById(conversation.id.toString())
                 ?: error("Conversation no longer exists")
             val numberedConversation = mergeConversationForRegularUpdate(conversation, existing)
             conversationDAO.update(
                 conversationToConversationEntity(numberedConversation)
             )
-            // 删除旧的节点，插入新的节点
-            messageNodeDAO.deleteByConversation(numberedConversation.id.toString())
-            saveMessageNodes(numberedConversation.id.toString(), numberedConversation.messageNodes)
             numberedConversation
         }
-        messageFtsManager.indexConversation(persistedConversation)
         return persistedConversation
     }
 
@@ -458,7 +481,7 @@ class ConversationRepository(
         commitState: GenerationConversationCommitState,
         contextBlocks: List<ContextBlock> = emptyList(),
     ): Conversation {
-        val persisted = database.withTransaction {
+        val persisted = nodeWriter.write {
             val existing = conversationDAO.getConversationById(conversation.id.toString())
             commitState.requireValidTarget(conversation, existing?.assistantId)
             val value = if (existing == null) {
@@ -466,8 +489,6 @@ class ConversationRepository(
             } else mergeConversationForRegularUpdate(conversation, existing)
             if (existing == null) conversationDAO.insert(conversationToConversationEntity(value))
             else conversationDAO.update(conversationToConversationEntity(value))
-            messageNodeDAO.deleteByConversation(value.id.toString())
-            saveMessageNodes(value.id.toString(), value.messageNodes)
             require(contextBlocks.all { it.conversationId == value.id && it.assistantId == value.assistantId }) {
                 "Context block does not belong to generation conversation"
             }
@@ -479,9 +500,7 @@ class ConversationRepository(
             blocks.insertBlocks(contextBlocks.filterNot { it.id in stored })
             value
         }
-        // Record before indexing: even an indexing failure must never grant another first insert.
         commitState.recordPersisted()
-        messageFtsManager.indexConversation(persisted)
         return persisted
     }
 
@@ -507,16 +526,17 @@ class ConversationRepository(
 
     suspend fun deleteConversation(conversation: Conversation) {
         // 获取完整的 Conversation（包含 messageNodes）以正确清理文件
-        val fullConversation = if (conversation.messageNodes.isEmpty()) {
+        val fullConversation = if (conversation.historyStart != 0 || conversation.messageNodes.isEmpty()) {
             getConversationById(conversation.id) ?: conversation
         } else {
             conversation
         }
-        messageFtsManager.deleteConversation(conversation.id.toString())
         database.withTransaction {
+            nodeWriter.invalidate()
+            messageFtsManager.deleteConversation(conversation.id.toString())
             // message_node 会通过 CASCADE 自动删除
             conversationDAO.delete(
-                conversationToConversationEntity(conversation)
+                conversationToConversationEntity(fullConversation)
             )
         }
         filesManager.deleteChatFiles(fullConversation.files)
@@ -577,6 +597,7 @@ class ConversationRepository(
     }
 
     fun conversationToConversationEntity(conversation: Conversation): ConversationEntity {
+        require(conversation.historyStart == 0) { "Cannot persist a partial conversation" }
         require(conversation.messageNodes.none { it.messages.any { message -> message.hasBase64Part() } })
         return ConversationEntity(
             id = conversation.id.toString(),
@@ -643,10 +664,7 @@ class ConversationRepository(
     }
 
     suspend fun togglePinStatus(conversationId: Uuid) {
-        conversationDAO.updatePinStatus(
-            id = conversationId.toString(),
-            isPinned = !(getConversationById(conversationId)?.isPinned ?: false)
-        )
+        conversationDAO.togglePin(conversationId.toString())
     }
 
     /**
@@ -699,7 +717,11 @@ class ConversationRepository(
         }
     }
 
-    private suspend fun loadMessageNodes(conversationId: String): List<MessageNode> {
+    private suspend fun loadMessageNodes(
+        conversationId: String,
+        start: Int = 0,
+        end: Int = Int.MAX_VALUE,
+    ): List<MessageNode> {
         val favoriteNodeIds = favoriteDAO
             .getFavoriteNodeIdsOfConversation(conversationId)
             .mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
@@ -707,10 +729,9 @@ class ConversationRepository(
 
         return database.withTransaction {
             val nodes = mutableListOf<MessageNode>()
-            var offset = 0
-            val pageSize = 64
-            while (true) {
-                val page = messageNodeDAO.getNodesOfConversationPaged(conversationId, pageSize, offset)
+            var offset = start
+            while (offset < end) {
+                val page = messageNodeDAO.getNodesOfConversationPaged(conversationId, minOf(HISTORY_PAGE, end - offset), offset)
                 if (page.isEmpty()) break
                 page.forEach { entity ->
                     val messages = JsonInstant.decodeFromString<List<UIMessage>>(entity.messages)
@@ -725,23 +746,12 @@ class ConversationRepository(
                     )
                 }
                 offset += page.size
+                if (page.size < HISTORY_PAGE) break
             }
             nodes
         }
     }
 
-    private suspend fun saveMessageNodes(conversationId: String, nodes: List<MessageNode>) {
-        val entities = nodes.mapIndexed { index, node ->
-            MessageNodeEntity(
-                id = node.id.toString(),
-                conversationId = conversationId,
-                nodeIndex = index,
-                messages = JsonInstant.encodeToString(node.messages),
-                selectIndex = node.selectIndex
-            )
-        }
-        messageNodeDAO.insertAll(entities)
-    }
 }
 
 /**

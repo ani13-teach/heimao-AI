@@ -14,6 +14,8 @@ import androidx.lifecycle.viewModelScope
 import com.google.firebase.analytics.FirebaseAnalytics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -69,6 +71,12 @@ class ChatVM(
 ) : ViewModel() {
     private val _conversationId: Uuid = Uuid.parse(id)
     val conversation: StateFlow<Conversation> = chatService.getConversationFlow(_conversationId)
+    val displayedConversation = flow {
+        conversation.collect { current ->
+            emit(current)
+            if (conversationJob.value != null) delay(32)
+        }
+    }
     val summarySources: StateFlow<List<Conversation>> = conversation
         .map { current ->
             current.summarySourceAssistantId to current.summarySourceConversationIds
@@ -110,7 +118,7 @@ class ChatVM(
 
         // 初始化对话
         viewModelScope.launch {
-            chatService.initializeConversation(_conversationId)
+            chatService.initializeConversation(_conversationId, windowed = true)
         }
 
         // 记住对话ID, 方便下次启动恢复
@@ -316,18 +324,16 @@ class ChatVM(
         }
     }
 
-    fun saveConversationAsync() {
-        viewModelScope.launch {
-            chatService.saveConversation(_conversationId, conversation.value)
-        }
+    suspend fun loadHistory(all: Boolean = true): Conversation? = try {
+        chatService.loadHistory(_conversationId, all)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        chatService.addError(failure, _conversationId, title = context.getString(R.string.error_title_operation))
+        null
     }
 
-    fun updateTitle(title: String) {
-        viewModelScope.launch {
-            val updatedConversation = conversation.value.copy(title = title)
-            chatService.saveConversation(_conversationId, updatedConversation)
-        }
-    }
+    fun updateTitle(title: String) = updateConversation { it.copy(title = title) }
 
     fun deleteConversation(conversation: Conversation): Job =
         viewModelScope.launch {
@@ -362,7 +368,8 @@ class ChatVM(
 
     fun generateSuggestion(conversation: Conversation) {
         viewModelScope.launch {
-            chatService.generateSuggestion(_conversationId, conversation)
+            val complete = if (conversation.historyStart == 0) conversation else loadHistory() ?: return@launch
+            chatService.generateSuggestion(_conversationId, complete)
         }
     }
 
@@ -376,9 +383,15 @@ class ChatVM(
         }
     }
 
-    fun updateConversation(newConversation: Conversation) {
-        chatService.updateConversationState(_conversationId) {
-            newConversation
+    fun updateConversation(transform: (Conversation) -> Conversation) {
+        viewModelScope.launch {
+            try {
+                chatService.editConversation(_conversationId, transform)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                chatService.addError(failure, _conversationId, title = context.getString(R.string.error_title_operation))
+            }
         }
     }
 

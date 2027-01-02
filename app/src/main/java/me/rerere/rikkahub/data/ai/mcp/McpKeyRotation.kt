@@ -29,6 +29,7 @@ data class McpApiKeyRuntime(
     val successes: Long = 0,
     val failures: Long = 0,
     val lastError: String? = null,
+    val consecutiveFreeLimits: Int = 0,
 ) {
     fun effectiveStatus(now: Long): McpApiKeyStatus =
         if ((status == McpApiKeyStatus.COOLING || (status == McpApiKeyStatus.QUOTA && retryAt > 0)) && retryAt <= now) McpApiKeyStatus.UNCHECKED else status
@@ -79,8 +80,9 @@ internal class McpKeyRotation(
         val server = state.value[config.id] ?: McpKeyServerRuntime()
         val old = runtime(config, key)
         val next = if (failure == null) old.copy(status = McpApiKeyStatus.AVAILABLE, retryAt = 0,
-            successes = old.successes + if (countCall) 1 else 0, lastError = null)
-        else old.copy(status = failure.status, retryAt = failure.retryAt,
+            successes = old.successes + if (countCall) 1 else 0, lastError = null, consecutiveFreeLimits = 0)
+        else old.copy(status = failure.status, retryAt = failure.recoveryTime(now(), old.consecutiveFreeLimits),
+            consecutiveFreeLimits = if (failure.freeTier) (old.consecutiveFreeLimits + 1).coerceAtMost(4) else 0,
             failures = old.failures + if (countCall) 1 else 0, lastError = failure.message)
         publish(state.value + (config.id to server.copy(keys = server.keys + (key.id to next))))
     }
@@ -103,7 +105,16 @@ internal class McpKeyRotation(
     }
 }
 
-internal data class McpKeyFailure(val status: McpApiKeyStatus, val message: String, val retryAt: Long = 0)
+internal data class McpKeyFailure(
+    val status: McpApiKeyStatus,
+    val message: String,
+    val retryAt: Long = 0,
+    val freeTier: Boolean = false,
+    val explicitRecovery: Boolean = false,
+) {
+    fun recoveryTime(now: Long, consecutive: Int): Long =
+        if (freeTier && !explicitRecovery) now + (60_000L shl consecutive.coerceIn(0, 4)) else retryAt
+}
 
 internal class McpKeyHttpException(val status: Int, val retryAfter: String?, val responseText: String) :
     Exception("MCP HTTP $status")
@@ -119,10 +130,11 @@ internal fun retryAfterMillis(value: String?, now: Long): Long? {
 internal fun classifyMcpKeyFailure(error: Throwable, now: Long): McpKeyFailure? {
     val causes = generateSequence(error) { it.cause }.take(12).toList()
     val http = causes.filterIsInstance<McpKeyHttpException>().firstOrNull()
-    val status = http?.status ?: causes.filterIsInstance<ResponseException>().firstOrNull()?.response?.status?.value
+    val response = causes.filterIsInstance<ResponseException>().firstOrNull()?.response
+    val status = http?.status ?: response?.status?.value
         ?: causes.filterIsInstance<StreamableHttpError>().firstOrNull()?.code
     val text = http?.responseText ?: causes.joinToString(" ") { it.message.orEmpty() }
-    return classifyMcpKeyFailureText(text, now, status, http?.retryAfter)
+    return classifyMcpKeyFailureText(text, now, status, http?.retryAfter ?: response?.headers?.get("Retry-After"))
 }
 
 internal fun classifyMcpKeyFailure(result: CallToolResult, now: Long, toolName: String = ""): McpKeyFailure? {
@@ -148,13 +160,18 @@ private fun classifyMcpKeyFailureText(text: String, now: Long, status: Int? = nu
     val invalid = code in setOf("invalid_api_key", "invalid_key", "api_key_revoked") ||
         Regex("api[ _-]?key.{0,30}(?:invalid|expired|revoked)").containsMatchIn(lower) ||
         listOf("invalid api key", "invalid api-key", "api key is invalid", "api key has been revoked", "api key is expired", "密钥无效", "密钥已失效").any(lower::contains)
-    val rate = code in setOf("rate_limit_exceeded", "too_many_requests") ||
+    val freeTier = "free-tier rate limit" in lower || "free tier rate limit" in lower
+    val recovery = retryAfterMillis(retryAfter, now)
+    val rate = freeTier || code in setOf("rate_limit_exceeded", "too_many_requests") ||
         listOf("rate limit exceeded", "rate limit reached", "too many requests", "请求过于频繁").any(lower::contains)
     return when {
         status != null && status >= 500 -> null
-        quota -> McpKeyFailure(McpApiKeyStatus.QUOTA, "额度用尽，补充额度后重新检查", retryAfterMillis(retryAfter, now) ?: 0)
+        quota -> McpKeyFailure(McpApiKeyStatus.QUOTA, "额度用尽，补充额度后重新检查", recovery ?: 0)
         invalid || status == 401 -> McpKeyFailure(McpApiKeyStatus.INVALID, "密钥失效，请修改后重新检查")
-        rate || status == 429 -> McpKeyFailure(McpApiKeyStatus.COOLING, "请求限流", retryAfterMillis(retryAfter, now) ?: (now + 60_000))
+        rate || status == 429 -> McpKeyFailure(
+            McpApiKeyStatus.COOLING, if (freeTier) "免费额度限流" else "请求限流",
+            recovery ?: (now + 60_000), freeTier, recovery != null,
+        )
         else -> null
     }
 }

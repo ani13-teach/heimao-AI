@@ -65,6 +65,47 @@ class GenerationConversationDeletionTest {
         sourceHash = "source", prefixHash = "prefix", summary = "summary",
     )
 
+    @Test fun historyWindowAndNodeUpdatesKeepAllBranchesAndIndexRows() = runBlocking {
+        withRepository { db, repository ->
+            val nodes = List(133) { UIMessage.user("item-$it").toMessageNode() }.toMutableList()
+            nodes[0] = nodes[0].copy(messages = nodes[0].messages + UIMessage.user("alternate"))
+            val original = repository.insertConversation(fresh().copy(messageNodes = nodes))
+            val tail = requireNotNull(repository.openHistory(original.id))
+            assertEquals(69, tail.historyStart)
+            assertEquals(nodes.takeLast(64).map { it.id }, tail.messageNodes.map { it.id })
+            assertTrue(runCatching { repository.updateConversation(tail) }.isFailure)
+            assertTrue(runCatching { GenerationMessageSnapshot.capture(tail) }.isFailure)
+            val page = repository.loadHistoryBefore(tail, all = false)
+            assertEquals(nodes.subList(5, 69).map { it.id }, page.map { it.id })
+            val earlier = tail.copy(historyStart = 5, messageNodes = page + tail.messageNodes)
+            val full = earlier.copy(historyStart = 0,
+                messageNodes = repository.loadHistoryBefore(earlier, all = true) + earlier.messageNodes)
+            assertEquals(original.currentMessages.map { it.id }, GenerationMessageSnapshot.capture(full).input.map { it.id })
+            val sql = db.openHelper.writableDatabase
+            sql.execSQL("CREATE TABLE writes(kind TEXT)")
+            for (op in listOf("INSERT", "UPDATE", "DELETE")) {
+                sql.execSQL("CREATE TRIGGER count_$op AFTER $op ON message_node BEGIN INSERT INTO writes VALUES ('$op'); END")
+            }
+            fun count(table: String) = sql.query("SELECT count(*) FROM $table").use { it.moveToFirst(); it.getInt(0) }
+            repository.togglePinStatus(full.id)
+            val renamed = repository.updateConversation(full.copy(title = "changed"))
+            assertTrue(renamed.isPinned)
+            assertEquals(0, count("writes"))
+            val branched = repository.updateConversation(renamed.selectMessage(nodes[0].id, nodes[0].messages.last().id))
+            assertEquals(1, count("writes"))
+            val edited = branched.messageNodes.last().copy(messages = listOf(UIMessage.user("edited")))
+            val saved = repository.updateConversation(branched.copy(messageNodes = branched.messageNodes.dropLast(1) + edited))
+            assertEquals(2, count("writes"))
+            assertEquals(134, count("message_fts"))
+            assertEquals(1, count("message_fts WHERE text = 'edited'"))
+            assertEquals(0, count("message_fts WHERE text = 'item-132'"))
+            val trimmed = repository.updateConversation(saved.copy(messageNodes = saved.messageNodes.drop(1)))
+            assertEquals(132, count("message_fts"))
+            assertEquals(trimmed.currentMessages.map { it.id }, repository.getConversationById(original.id)!!.currentMessages.map { it.id })
+            assertEquals((0..131).toList(), db.messageNodeDao().layout(original.id.toString()).map { it.position }.sorted())
+        }
+    }
+
     @Test fun firstUnsavedCommitWorksButDeletedConversationCannotBeReinserted() = runBlocking {
         withRepository { db, repository ->
             val conversation = fresh()

@@ -14,6 +14,7 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.log.ChatLogEntry
 import me.rerere.rikkahub.data.log.ChatLogCategory
 import me.rerere.rikkahub.data.log.ChatLogStore
+import me.rerere.rikkahub.data.log.ToolStatistics
 
 class ChatLogVM(
     private val chatLogStore: ChatLogStore,
@@ -32,6 +33,9 @@ class ChatLogVM(
     private val _entries = MutableStateFlow<List<ChatLogEntry>>(emptyList())
     val entries: StateFlow<List<ChatLogEntry>> = _entries.asStateFlow()
 
+    private val _tools = MutableStateFlow<List<ToolStatistics>>(emptyList())
+    val tools = _tools.asStateFlow()
+
     init {
         refresh()
     }
@@ -39,6 +43,7 @@ class ChatLogVM(
     fun refresh() {
         viewModelScope.launch {
             _entries.value = chatLogStore.recent()
+            _tools.value = chatLogStore.toolStatistics()
         }
     }
 

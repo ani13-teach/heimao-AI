@@ -43,7 +43,7 @@ internal fun toolFailureEntry(
     if (ChatLogCategory.ERROR !in categories) return null
     val failure = error as? ToolResultFailure
     val source = failure?.cause ?: error
-    val actualInput = failure?.input ?: input
+    val actualInput = failure?.input?.copy(mcpTiming = input?.mcpTiming ?: failure.input.mcpTiming) ?: input
     return ChatLogEntry.ToolFailure(
         timestamp = timestamp,
         toolName = sanitizeLogText(toolName),

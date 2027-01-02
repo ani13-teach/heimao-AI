@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.ai.mcp.McpManager
+import me.rerere.rikkahub.data.ai.codemode.observeNestedTool
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.*
@@ -110,6 +111,33 @@ class ToolInputLoggingInstrumentedTest {
         }
     }
 
+    @Test fun nestedMcpFailureHasOneTerminalRecordAndOnlyOneCount() = runBlocking {
+        withErrors {
+            val store = GlobalContext.get().get<ChatLogStore>()
+            val callId = Uuid.random().toString() + ":1"
+            val serverId = Uuid.random()
+            val name = "mcp__fixture__tavily_search"
+            val input = ToolCallInput("""{"topic":"news"}""", callId = callId, modelToolName = name)
+            val before = store.toolStatistics().find { it.toolName == name }?.calls ?: 0
+            val error = runCatching {
+                store.observeNestedTool(input) {
+                    GlobalContext.get().get<McpManager>().callTool(serverId, "tavily_search", Json.parseToJsonElement(input.rawInput).jsonObject)
+                    JsonNull
+                }
+            }.exceptionOrNull()
+            assertTrue(error is IllegalStateException)
+            val record = failure(callId)
+            assertEquals(name, record.toolName)
+            assertEquals(serverId.toString(), record.input!!.serverId)
+            assertEquals(ToolFailureStage.MCP_CONNECTION, record.input!!.stage)
+            assertTrue(record.input!!.executedInput!!.contains("general"))
+            assertNotNull(record.input!!.mcpTiming)
+            val stats = store.toolStatistics().single { it.toolName == name }
+            assertEquals(before + 1, stats.calls)
+            assertEquals(stats.calls, stats.failures)
+        }
+    }
+
     @Test fun repairedMemoryInputPersistsBothVersionsOnExecutionFailure() = runBlocking {
         withErrors {
             // Missing id fails before any memory write, after the free-text quotes have been repaired.
@@ -127,13 +155,20 @@ class ToolInputLoggingInstrumentedTest {
     @Test fun successfulAndCancelledCallsDoNotLogAndDisabledErrorsDoNotLog() = runBlocking {
         withErrors {
             val store = GlobalContext.get().get<ChatLogStore>()
+            val before = store.toolStatistics().find { it.toolName == "test_edit" }?.calls ?: 0
             val success = generate("{\"edits\":[]}", execute = { listOf(UIMessagePart.Text("private result body")) })
             val cancelled = generate("{\"edits\":[]}", execute = { throw CancellationException("user cancelled") })
             assertFalse(store.recent(10000).filterIsInstance<ChatLogEntry.ToolFailure>().any { it.input?.callId in listOf(success, cancelled) })
-            assertFalse(store.exportCacheDiagnostics("fixture", 1).contains("private result body"))
+            val json = store.exportCacheDiagnostics("fixture", 1)
+            assertFalse(json.contains("private result body"))
+            val totals = Json.decodeFromString<CacheDiagnosticExport>(json).toolStatistics
+            assertEquals(before + 1, totals.single { it.toolName == "test_edit" }.calls)
         }
         withErrors(false) {
+            val store = GlobalContext.get().get<ChatLogStore>()
+            val before = store.toolStatistics()
             val id = generate("{\"edits\":[]}")
+            assertEquals(before, store.toolStatistics())
             assertFalse(GlobalContext.get().get<ChatLogStore>().recent(10000).filterIsInstance<ChatLogEntry.ToolFailure>().any { it.input?.callId == id })
         }
     }
